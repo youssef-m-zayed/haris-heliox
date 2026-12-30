@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Phase 3 tests (N5 + N6 + N7): Pre-Egress Redactor & Unified Brain+Hand+Guardian Orchestrator."""
 import os
 import sys

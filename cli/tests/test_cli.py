@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Unit tests for the unified Haris ONE CLI (`cli/haris_cli.py`)."""
 import io
 import json

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Haris ONE Real Executing Hands (v1.0 — Pure Python Stdlib).
 
 Actual working Hands that perform real everyday user tasks on files, the web,

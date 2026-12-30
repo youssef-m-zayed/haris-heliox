@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Haris ONE Live CVE Regression & Competitor Advisory Comparison (v0.7.0).
 
 Pure Python stdlib script that loads 13 real-world 2025-2026 CVE reproduction

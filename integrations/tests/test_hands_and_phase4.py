@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Phase 4 test suite: N8 (Browser/ADB/MCP Hands), N9 (ReversibleFSHand), N10 (EgressGuard)."""
 import base64
 import os

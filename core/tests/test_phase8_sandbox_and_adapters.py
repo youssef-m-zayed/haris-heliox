@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Phase 8 + Permanent RT6 regression tests for SandboxRunner (N14) and Adapters (N15)."""
 from __future__ import annotations
 

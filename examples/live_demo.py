@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Haris ONE Interactive Live Demo — try Brain + Hand + Guardian in 10 seconds.
 
 Run:

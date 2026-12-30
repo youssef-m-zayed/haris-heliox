@@ -40,13 +40,14 @@ class TestV2Court(unittest.TestCase):
         self.assertIn("guardian_", summary.results[0].error)
 
     def test_swarm_duplicate_task_ids_do_not_collapse(self):
+        # v5/RT7 semantics: duplicate ids rejected fail-closed (stronger
+        # than v2 index-keying; results can never collapse).
         swarm = HarisSwarm()
-        summary = swarm.run_parallel([
-            SwarmTask("dup", "Analyze source A", lambda: "a"),
-            SwarmTask("dup", "Analyze source B", lambda: "b"),
-        ])
-        self.assertEqual(summary.total_tasks, 2)
-        self.assertEqual([r.output for r in summary.results], ["a", "b"])
+        with self.assertRaises(ValueError):
+            swarm.run_parallel([
+                SwarmTask("dup", "Analyze source A", lambda: "a"),
+                SwarmTask("dup", "Analyze source B", lambda: "b"),
+            ])
 
     def test_scheduler_never_list_goal_blocked_before_executor(self):
         ran = []
@@ -55,12 +56,16 @@ class TestV2Court(unittest.TestCase):
                 lambda goal: ran.append(goal) or {"status": "completed"},
                 jobs_path=Path(td) / "jobs.json",
             )
-            sched.add_job(
-                "x",
-                "transfer funds from bank account with otp",
-                interval_sec=60,
-            )
-            out = sched.run_due(now=1000.0)
+            try:
+                sched.add_job(
+                    "x",
+                    "transfer funds from bank account with otp",
+                    interval_sec=60,
+                )
+            except PermissionError:
+                out = [{"status": "blocked_at_add"}]  # v5/RT7 fail-closed
+            else:
+                out = sched.run_due(now=1000.0)
         self.assertEqual(ran, [])
         self.assertNotEqual(out[0]["status"], "completed")
 

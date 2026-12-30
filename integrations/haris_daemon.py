@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Haris ONE Local Security Proxy Daemon (N3). Pure Python stdlib, loopback-only, fail-closed.
 
 Serves HarisClient.http("http://127.0.0.1:8765") directly over core.Gate + core.intent + AuditLog.

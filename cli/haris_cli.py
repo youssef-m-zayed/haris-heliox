@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Haris ONE Unified CLI (`haris up | check | bench | verify-receipt | doctor`).
 
 Pure Python stdlib, zero external dependencies, fail-closed by default.
@@ -408,6 +409,152 @@ def cmd_ui(args: argparse.Namespace) -> int:
         argv.extend(["--pack", args.pack])
     return console_main(argv)
 
+
+
+def cmd_agent(args: argparse.Namespace) -> int:
+    from core.agent_loop import HarisAgentLoop
+    loop = HarisAgentLoop(workspace_root=args.workspace, provider=args.provider)
+    res = loop.run(" ".join(args.goal), dry_run=bool(args.dry_run))
+    payload = {
+        "ok": res.ok,
+        "status": res.status,
+        "final_answer": res.final_answer,
+        "steps": [
+            {"step": s.step_index, "tool": s.tool_name, "ok": s.ok, "thought": s.thought}
+            for s in res.steps
+        ],
+    }
+    if getattr(args, "json", False):
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+    else:
+        print(f"Haris Agent [{res.status}]: {res.final_answer}")
+        print(f"Steps executed: {len(res.steps)}")
+    return 0 if res.ok else 1
+
+
+def cmd_swarm(args: argparse.Namespace) -> int:
+    from core.brain import HarisBrain
+    from core.swarm import HarisSwarm, SwarmTask
+    brain = HarisBrain(workspace_root=args.workspace, backend="offline")
+    swarm = HarisSwarm(max_workers=args.workers)
+    tasks = [
+        SwarmTask(
+            task_id=f"task-{i+1}",
+            description=g,
+            fn=(lambda goal=g: brain.run(goal, dry_run=bool(args.dry_run)).to_dict()),
+        )
+        for i, g in enumerate(args.goals)
+    ]
+    summary = swarm.run_parallel(tasks)
+    payload = {
+        "total_tasks": summary.total_tasks,
+        "succeeded": summary.succeeded,
+        "failed": summary.failed,
+        "wall_elapsed_ms": summary.wall_elapsed_ms,
+        "sum_worker_ms": summary.sum_worker_ms,
+        "speedup_ratio": summary.speedup_ratio,
+        "results": [
+            {"task_id": r.task_id, "description": r.description, "ok": r.ok, "elapsed_ms": r.elapsed_ms, "error": r.error}
+            for r in summary.results
+        ],
+    }
+    if getattr(args, "json", False):
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+    else:
+        print(f"Haris Swarm: {summary.succeeded}/{summary.total_tasks} succeeded in {summary.wall_elapsed_ms} ms ({summary.speedup_ratio}x speedup)")
+    return 0 if summary.failed == 0 else 1
+
+
+def cmd_skills(args: argparse.Namespace) -> int:
+    from core.agent_memory import SkillCompiler
+    comp = SkillCompiler()
+    if args.action == "list":
+        skills = comp.list_skills()
+        if getattr(args, "json", False):
+            print(json.dumps({"skills": skills}, indent=2, ensure_ascii=False))
+        else:
+            print("Compiled $0 Skills:", ", ".join(skills) if skills else "(none)")
+        return 0
+    doc = comp.load_skill(args.name or "")
+    if doc is None:
+        print(json.dumps({"ok": False, "error": "skill_not_found_or_tampered"}))
+        return 1
+    print(json.dumps(doc, indent=2, ensure_ascii=False))
+    return 0
+
+
+def cmd_schedule(args: argparse.Namespace) -> int:
+    from core.brain import HarisBrain
+    from core.scheduler import HarisScheduler
+    brain = HarisBrain(workspace_root=args.workspace, backend="offline")
+    sched = HarisScheduler(lambda g: brain.run(g, dry_run=True).to_dict())
+    if args.action == "list":
+        jobs = sched.list_jobs()
+        print(json.dumps({"jobs": jobs}, indent=2, ensure_ascii=False))
+        return 0
+    if args.action == "add":
+        job = sched.add_job(args.name or "haris-job", args.goal or "", interval_sec=args.interval)
+        print(json.dumps(job.to_dict(), indent=2, ensure_ascii=False))
+        return 0
+    outcomes = sched.run_due()
+    print(json.dumps({"outcomes": outcomes}, indent=2, ensure_ascii=False))
+    return 0
+
+
+def cmd_verify(args: argparse.Namespace) -> int:
+    from core.proof_chain import HMACSHA256Signer, verify_chain
+    verifier = HMACSHA256Signer(args.hmac_key) if args.hmac_key else None
+    rep = verify_chain(
+        args.log,
+        checkpoint_path=args.checkpoint,
+        verifier=verifier,
+        strict=bool(args.strict),
+        max_skew_ms=int(args.max_skew_ms),
+    )
+    if getattr(args, "json", False):
+        print(json.dumps(rep.to_dict(), indent=2, ensure_ascii=False))
+    else:
+        status = "VERIFIED OK" if rep.ok else "VERIFICATION FAILED"
+        print(f"Haris ProofChain [{status}] | entries={rep.entries_verified} | mode={rep.trust_mode} | root={rep.merkle_root}")
+        for err in rep.errors:
+            print(f"  ERROR: {err}")
+    return 0 if rep.ok else 1
+
+
+def cmd_sbom(args: argparse.Namespace) -> int:
+    from core.proof_chain import generate_cyclonedx_sbom
+    sbom = generate_cyclonedx_sbom(version="5.0.0", repo_root=args.repo_root)
+    text = json.dumps(sbom, indent=2, ensure_ascii=False)
+    if args.output:
+        Path(args.output).write_text(text + "\n", encoding="utf-8")
+        if getattr(args, "json", False):
+            print(json.dumps({"ok": True, "output": args.output, "components": 0}))
+        else:
+            print(f"CycloneDX 1.6 SBOM written to {args.output} (0 runtime dependencies)")
+    else:
+        print(text)
+    return 0
+
+
+
+
+def cmd_recover(args: argparse.Namespace) -> int:
+    from core.tx_journal import TxJournal
+    wal = TxJournal(args.wal)
+    pending, corrupted = wal.pending_transactions()
+    payload = {
+        "wal_path": str(args.wal),
+        "pending_uncommitted": len(pending),
+        "corrupted_frames": corrupted,
+        "tx_ids": [r["tx_id"] for r in pending],
+    }
+    if getattr(args, "json", False):
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+    else:
+        print(f"Haris WAL Inspect: pending={len(pending)} corrupted_frames={corrupted}")
+    return 0 if corrupted == 0 else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Machine-readable JSON output")
@@ -474,6 +621,50 @@ def build_parser() -> argparse.ArgumentParser:
     p_st.add_argument("--port", type=int, default=8787)
     p_st.add_argument("--backend", choices=["auto", "offline", "ollama", "gemini", "openai"], default="auto")
     p_st.set_defaults(func=cmd_studio)
+
+    p_ag = sub.add_parser("agent", parents=[common], help="Run open-ended self-healing ReAct HarisAgentLoop")
+    p_ag.add_argument("goal", nargs="+", help="Open-ended goal")
+    p_ag.add_argument("--workspace", default=".")
+    p_ag.add_argument("--provider", choices=["auto", "offline", "ollama", "gemini", "openai", "anthropic"], default="auto")
+    p_ag.add_argument("--dry-run", action="store_true")
+    p_ag.set_defaults(func=cmd_agent)
+
+    p_sw = sub.add_parser("swarm", parents=[common], help="Run multiple goals in parallel via HarisSwarm")
+    p_sw.add_argument("goals", nargs="+", help="2+ goals to run concurrently")
+    p_sw.add_argument("--workspace", default=".")
+    p_sw.add_argument("--workers", type=int, default=4)
+    p_sw.add_argument("--dry-run", action="store_true")
+    p_sw.set_defaults(func=cmd_swarm)
+
+    p_sk = sub.add_parser("skills", parents=[common], help="List or inspect integrity-verified $0 compiled skills")
+    p_sk.add_argument("action", choices=["list", "show"], default="list", nargs="?")
+    p_sk.add_argument("--name", default=None)
+    p_sk.set_defaults(func=cmd_skills)
+
+    p_sc = sub.add_parser("schedule", parents=[common], help="Manage 24/7 autonomous background jobs")
+    p_sc.add_argument("action", choices=["list", "add", "run"], default="list", nargs="?")
+    p_sc.add_argument("--workspace", default=".")
+    p_sc.add_argument("--name", default=None)
+    p_sc.add_argument("--goal", default=None)
+    p_sc.add_argument("--interval", type=float, default=3600.0)
+    p_sc.set_defaults(func=cmd_schedule)
+
+    p_vf = sub.add_parser("verify", parents=[common], help="Verify an RFC 8785/9162 Merkle receipt chain offline")
+    p_vf.add_argument("log", help="Path to ProofChain JSONL log")
+    p_vf.add_argument("--checkpoint", default=None, help="Optional external checkpoint JSON")
+    p_vf.add_argument("--hmac-key", dest="hmac_key", default=None)
+    p_vf.add_argument("--strict", action="store_true", help="Reject unsigned receipts and trailing partial lines")
+    p_vf.add_argument("--max-skew-ms", dest="max_skew_ms", type=int, default=60000)
+    p_vf.set_defaults(func=cmd_verify)
+
+    p_sb = sub.add_parser("sbom", parents=[common], help="Generate deterministic CycloneDX 1.6 zero-dependency SBOM")
+    p_sb.add_argument("--repo-root", dest="repo_root", default=".")
+    p_sb.add_argument("--output", "-o", default=None)
+    p_sb.set_defaults(func=cmd_sbom)
+
+    p_rv = sub.add_parser("recover", parents=[common], help="Inspect crash-safe WAL journal for uncommitted/corrupted frames")
+    p_rv.add_argument("wal", help="Path to Haris WAL JSONL file")
+    p_rv.set_defaults(func=cmd_recover)
 
     return p
 

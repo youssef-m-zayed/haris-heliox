@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """End-to-End Tests for Haris ONE v1.0: HarisBrain, 6 Recipes, Real Hands, and Studio App."""
 from __future__ import annotations
 

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Tests for core/intent.py (N1): multilingual semantic intent + evasion + Gate integration."""
 import base64
 import os

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Tests for N13 Out-of-Band Loopback Approval & Ed25519 Receipt Console."""
 import json
 import os

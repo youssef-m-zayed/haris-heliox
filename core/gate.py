@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Haris ONE core gate. Stdlib only.
 
 Trust-boundary design (court P0-1..P0-3, P0-5, P0-7, P1-1, P1-5, P1-6):

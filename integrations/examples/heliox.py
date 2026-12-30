@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Heliox through Haris: action dicts, free text, or wrap the agent object
 so every method is gated. Run: python examples/heliox.py"""
 import os, sys

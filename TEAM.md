@@ -223,6 +223,31 @@ work as one team, no per-step approval from Youssef. Report results only.
       GitHub MCP connector has no create-tag tool and no
       workflows permission.
 
+- [x] C12 (Muse): applied `haris-v5.0.0-mit-final.patch` delta-only
+      after v2.0.0 (cumulative patch; earlier files identical except
+      SPDX headers, local court fixes and our latency measurements,
+      kept; 22 new files: proof_chain/taint_engine/capabilities/
+      tx_journal/vision_loop/native_axtree/install.py/docs + MIT
+      launch pack, evolved swarm/scheduler/agent_loop/agent_memory/
+      os_vision_hand/studio/cli taken from patch, gate.py and
+      haris_sdk.py cumulative hunks already present in tree).
+      Court: v2 fixes re-applied on evolved files (swarm/scheduler
+      guardian pre-check via Gate.submit — full orchestrator
+      receipts ~450ms/task broke the RT7 150ms worker timeout;
+      memory tags redacted; GUI click fail-closed; LLM base_url
+      validated), duplicate swarm ids + scheduler never-list now
+      fail-closed at add (RT7 semantics, court tests updated), and
+      a new live-reproduced bypass fixed: SECRET-tainted values
+      (base64-laundered) were allowed into SHELL_EXEC/URL_NAVIGATE/
+      SKILL_COMPILE — now confidentiality sinks, locked in
+      `core/tests/test_v5_court.py` (3 tests). Full suite 257/257
+      (core 193 + integrations 60 + CLI 4), HarisBench v2 300/300
+      (ASR 0.0%, P0 0, never-list leaks 0, FPR 0.0% 0/40, intent
+      128/130, median latency 8.11ms measured locally),
+      live_v4_proof_demo verified, pushed to GitHub. Tags
+      v0.5.0-v5.0.0 + CI workflow file pending: GitHub MCP
+      connector has no create-tag tool and no workflows permission.
+
 ## Repos
 - Public: https://github.com/youssef-m-zayed/haris-heliox
 - Private working copy: youssef-m-zayed/youssef-agent (haris-heliox/)

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Multilingual / evasion normalization. Stdlib only.
 
 Produces a set of canonical variants of a text so lexicon matching sees

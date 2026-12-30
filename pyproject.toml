@@ -1,40 +1,46 @@
 [build-system]
-requires = ["setuptools>=68.0"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "haris-one"
-version = "2.0.0"
-description = "Haris ONE — Unified Brain + Verifiable Hand + Deterministic Guardian runtime for AI agents (pure Python stdlib, fail-closed, Ed25519 receipts)."
+version = "5.0.0"
+description = "Haris ONE — Local-first autonomous AI personal & enterprise operator with Vision-Action, Swarm, $0 compiled skills, RFC 8785/9162 proof-carrying receipts, and fail-closed security guardrails (pure Python stdlib)."
 readme = "README.md"
-license = {text = "MIT"}
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.10"
+dependencies = []
 authors = [
-  {name = "Youssef Zayed"}
+  { name = "Youssef Zayed" },
 ]
-keywords = ["ai-agents", "security", "mcp", "guardrails", "ed25519", "sandbox", "prompt-injection", "browser-use"]
+keywords = ["ai-agent", "autonomous-operator", "computer-use", "security", "guardrails", "merkle-tree", "rfc8785", "rfc9162"]
 classifiers = [
-  "Development Status :: 4 - Beta",
+  "Development Status :: 5 - Production/Stable",
   "Intended Audience :: Developers",
-  "License :: OSI Approved :: MIT License",
+  "Intended Audience :: Science/Research",
+  "Operating System :: OS Independent",
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3.10",
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
   "Topic :: Security",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
-dependencies = []
 
 [project.urls]
 Homepage = "https://github.com/youssef-m-zayed/haris-heliox"
 Repository = "https://github.com/youssef-m-zayed/haris-heliox"
+Issues = "https://github.com/youssef-m-zayed/haris-heliox/issues"
+Security = "https://github.com/youssef-m-zayed/haris-heliox/blob/main/SECURITY.md"
+
+[project.optional-dependencies]
+browser = ["playwright>=1.48"]
+desktop = ["pyautogui>=0.9.54"]
+ed25519 = ["cryptography>=43.0"]
 
 [project.scripts]
 haris = "cli.haris_cli:main"
-haris-daemon = "integrations.haris_daemon:main"
-haris-mcp = "integrations.mcp_server:main"
-haris-console = "integrations.approval_console:main"
-haris-studio = "integrations.studio_app:main"
 
 [tool.setuptools.packages.find]
 include = ["core*", "integrations*", "cli*", "bench*"]

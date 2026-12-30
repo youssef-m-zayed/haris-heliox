@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Haris ONE Built-in High-Value Real-World Recipes (v1.0 — AR + Egyptian AR + EN).
 
 6 everyday autonomous workflows that deliver immediate real user value out of

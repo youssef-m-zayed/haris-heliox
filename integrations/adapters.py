@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Unified adapters — ONE interface for any agent/tool, Haris in front.
 
     from adapters import OpenAICUAAdapter          # or Anthropic / BrowserUse

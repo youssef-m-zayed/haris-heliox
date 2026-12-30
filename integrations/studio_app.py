@@ -1,14 +1,15 @@
-"""Haris ONE Personal Operator Studio (`haris studio` — v1.0).
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Youssef Zayed
+"""Haris ONE v3.0 Personal & Enterprise Operator Studio (`haris studio`).
 
-Loopback-only (`127.0.0.1` / `localhost` / `::1`) real AI Personal Operator
-web app powered by `HarisBrain` + Real Executing Hands — with Haris Guardian
-protecting every action silently underneath:
-  - Natural-language Arabic & English command bar
-  - 6 One-Click Daily Workflow Cards (Organize, Duplicates, Web Research,
-    Code Audit, Android ADB, Daily Digest)
-  - Dry-Run Preview toggle + Live Execution Timeline + 1-Click Full Undo
-  - Strict loopback Host header check, per-request CSP nonce (no unsafe-inline),
-    and X-Haris-Operator-Key gating on execution/undo endpoints.
+Loopback-only (`127.0.0.1` / `localhost` / `::1`) Mission Control web app:
+  - Operator Tab: Natural-language Arabic/English command bar + 6 Recipes + Dry-Run + 1-Click Undo
+  - Swarm Tab: Parallel Multi-Agent execution (`HarisSwarm`) with speedup ratio
+  - Skills & Scheduler Tab: Integrity-verified `$0` compiled skills + 24/7 background jobs
+  - Proof & SBOM Tab: RFC 8785/9162 ProofChain audit & CycloneDX 1.6 zero-dep SBOM
+  - Hardened (RT5 + RT7-05): Loopback Host + Origin header verification, per-request CSP nonce
+    (no unsafe-inline), strict JSON parser (rejects duplicate keys & NaN/Infinity), and
+    constant-time `X-Haris-Operator-Key` gating on all mutating and sensitive read endpoints.
 """
 from __future__ import annotations
 
@@ -25,8 +26,12 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from core.agent_memory import SkillCompiler  # noqa: E402
 from core.brain import HarisBrain  # noqa: E402
+from core.proof_chain import generate_cyclonedx_sbom, strict_json_loads  # noqa: E402
 from core.recipes import list_recipes  # noqa: E402
+from core.scheduler import HarisScheduler  # noqa: E402
+from core.swarm import HarisSwarm, SwarmTask  # noqa: E402
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 MAX_BODY_BYTES = 65_536
@@ -36,25 +41,28 @@ _STUDIO_HTML = """<!doctype html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Haris ONE — Personal AI Operator Studio</title>
+<title>Haris ONE v3.0 — Autonomous Operator Mission Control</title>
 <style nonce="__CSP_NONCE__">
   :root { --bg:#070b14; --panel:#101726; --panel2:#151f33; --border:#24324d; --text:#f1f5f9; --muted:#94a3b8; --accent:#38bdf8; --ok:#22c55e; --warn:#f59e0b; --bad:#ef4444; }
   * { box-sizing:border-box; }
   body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",sans-serif; background:var(--bg); color:var(--text); min-height:100vh; }
-  .wrap { max-width:1160px; margin:0 auto; padding:20px; }
+  .wrap { max-width:1180px; margin:0 auto; padding:20px; }
   header { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:12px; padding-bottom:16px; border-bottom:1px solid var(--border); }
   .brand { display:flex; align-items:center; gap:10px; }
-  .logo { width:36px; height:36px; border-radius:10px; background:linear-gradient(135deg,#0284c7,#22c55e); display:grid; place-items:center; font-weight:800; color:#fff; }
+  .logo { width:38px; height:38px; border-radius:10px; background:linear-gradient(135deg,#0284c7,#22c55e); display:grid; place-items:center; font-weight:800; color:#fff; }
   .shield { font-size:12px; padding:5px 11px; border-radius:999px; border:1px solid rgba(34,197,94,.4); color:var(--ok); background:rgba(34,197,94,.08); }
-  .hero { margin:22px 0; background:var(--panel); border:1px solid var(--border); border-radius:16px; padding:20px; }
+  .tabs { display:flex; gap:8px; margin:16px 0; flex-wrap:wrap; }
+  .tab { background:var(--panel); color:var(--muted); border:1px solid var(--border); border-radius:10px; padding:8px 14px; font-weight:700; cursor:pointer; }
+  .tab.active { background:var(--accent); color:#04111f; border-color:var(--accent); }
+  .hero { margin:16px 0; background:var(--panel); border:1px solid var(--border); border-radius:16px; padding:20px; }
   .cmd-row { display:flex; gap:10px; flex-wrap:wrap; margin-top:12px; }
-  input.cmd { flex:1; min-width:260px; background:#090f1d; border:1px solid var(--border); color:var(--text); padding:13px 16px; border-radius:12px; font-size:15px; }
+  input.cmd, textarea.cmd { flex:1; min-width:260px; background:#090f1d; border:1px solid var(--border); color:var(--text); padding:13px 16px; border-radius:12px; font-size:15px; }
   input.key { width:220px; background:#090f1d; border:1px solid var(--border); color:var(--text); padding:7px 10px; border-radius:8px; font-size:12px; }
   button { cursor:pointer; border:none; border-radius:10px; padding:11px 18px; font-weight:700; font-size:14px; background:var(--accent); color:#04111f; }
   button.sec { background:var(--panel2); color:var(--text); border:1px solid var(--border); }
   button.undo { background:rgba(245,158,11,.15); color:var(--warn); border:1px solid rgba(245,158,11,.4); }
-  .recipes { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:12px; margin:18px 0; }
-  .rcard { background:var(--panel); border:1px solid var(--border); border-radius:14px; padding:14px; cursor:pointer; transition:border-color .15s; }
+  .recipes { display:grid; grid-template-columns:repeat(auto-fit,minmax(250px,1fr)); gap:12px; margin:16px 0; }
+  .rcard { background:var(--panel); border:1px solid var(--border); border-radius:14px; padding:14px; cursor:pointer; }
   .rcard:hover { border-color:var(--accent); }
   .rcard h3 { margin:0 0 6px; font-size:15px; }
   .rcard p { margin:0; font-size:12px; color:var(--muted); line-height:1.5; }
@@ -66,6 +74,7 @@ _STUDIO_HTML = """<!doctype html>
   .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
   .muted { color:var(--muted); font-size:12px; }
   .step { border:1px solid var(--border); border-radius:10px; padding:10px; margin-bottom:8px; background:var(--panel2); }
+  .hidden { display:none; }
 </style>
 </head>
 <body>
@@ -74,39 +83,80 @@ _STUDIO_HTML = """<!doctype html>
     <div class="brand">
       <div class="logo">H1</div>
       <div>
-        <div style="font-weight:800;font-size:17px;">Haris ONE Studio <span class="muted">v1.0</span></div>
-        <div class="muted">مشغّلك الشخصي الذكي للملفات والويب والكود والموبايل ($0/شهر)</div>
+        <div style="font-weight:800;font-size:17px;">Haris ONE Studio <span class="muted">v3.0 MIT</span></div>
+        <div class="muted">المشغّل الذاتي الشامل: مهام، سرب متوازي، مهارات $0، جدولة خلفية، وإثباتات تشفيرية RFC 9162</div>
       </div>
     </div>
     <div class="row">
-      <span class="shield">🛡 محمي تلقائياً بـ Haris Guard</span>
+      <span class="shield">🛡 Haris Guard + RFC 9162 ProofChain</span>
       <input id="opkey" class="key" type="password" placeholder="Operator Key (مطلوب للتنفيذ)" />
     </div>
   </header>
 
-  <section class="hero">
-    <div style="font-weight:700;font-size:16px;">قول لـ حارس عايز تعمل إيه النهارده (بالعربي أو الإنجليزي):</div>
-    <div class="cmd-row">
-      <input id="goal" class="cmd" placeholder="مثال: رتب ملفات المجلد حسب النوع | راجع المشروع وطلع تقرير TODOs | دور على الملفات المكررة" />
-      <label class="row muted"><input id="dry" type="checkbox" checked /> معاينة قبل التنفيذ (Dry-Run)</label>
-      <button id="btn-run">نفّذ الآن</button>
-    </div>
-  </section>
+  <div class="tabs">
+    <button class="tab active" data-tab="operator">المشغّل الذاتي</button>
+    <button class="tab" data-tab="swarm">السرب المتوازي (Swarm)</button>
+    <button class="tab" data-tab="skills">المهارات والجدولة</button>
+    <button class="tab" data-tab="sbom">رخصة MIT والـ SBOM</button>
+  </div>
 
-  <section class="recipes" id="recipes-grid"></section>
-
-  <div class="grid">
-    <section class="box">
-      <div class="row" style="justify-content:space-between;margin-bottom:10px;">
-        <h2 style="margin:0;">نتيجة التنفيذ والخطوات</h2>
-        <button id="btn-undo" class="undo" style="display:none;">↩ تراجع كامل بضغطة واحدة (Undo)</button>
+  <div id="panel-operator">
+    <section class="hero">
+      <div style="font-weight:700;font-size:16px;">قول لـ حارس عايز تنفّذ إيه دلوقتي (بالعربي أو الإنجليزي):</div>
+      <div class="cmd-row">
+        <input id="goal" class="cmd" placeholder="مثال: رتب ملفات المجلد حسب النوع | راجع المشروع وطلع تقرير TODOs" />
+        <label class="row muted"><input id="dry" type="checkbox" checked /> معاينة (Dry-Run)</label>
+        <button id="btn-run">نفّذ الآن</button>
       </div>
-      <div id="steps-box" class="muted">اختر مهمة من الأعلى أو اكتب طلبك لتبدأ فوراً.</div>
-      <pre id="raw-out" style="display:none;"></pre>
     </section>
+    <section class="recipes" id="recipes-grid"></section>
+    <div class="grid">
+      <section class="box">
+        <div class="row" style="justify-content:space-between;margin-bottom:10px;">
+          <h2 style="margin:0;">نتيجة التنفيذ والخطوات</h2>
+          <button id="btn-undo" class="undo hidden">↩ تراجع كامل (Undo)</button>
+        </div>
+        <div id="steps-box" class="muted">اختر مهمة من الأعلى أو اكتب طلبك لتبدأ فوراً.</div>
+        <pre id="raw-out" class="hidden"></pre>
+      </section>
+      <section class="box">
+        <h2>سجل المهام المنفذة</h2>
+        <div id="hist-box" class="muted">لا توجد مهام منفذة بعد.</div>
+      </section>
+    </div>
+  </div>
+
+  <div id="panel-swarm" class="hidden">
+    <section class="hero">
+      <div style="font-weight:700;font-size:16px;">تشغيل مهام متعددة بالتوازي (مهمة في كل سطر):</div>
+      <div class="cmd-row">
+        <textarea id="swarm-goals" class="cmd" rows="3" placeholder="راجع وحلل المشروع&#10;دور على الملفات المكررة"></textarea>
+        <button id="btn-swarm">شغّل السرب بالتوازي</button>
+      </div>
+      <pre id="swarm-out" class="hidden"></pre>
+    </section>
+  </div>
+
+  <div id="panel-skills" class="hidden">
+    <div class="grid">
+      <section class="box">
+        <h2>المهارات المُصرَّفة ($0 LLM)</h2>
+        <button id="btn-refresh-skills" class="sec">تحديث القائمة</button>
+        <pre id="skills-out">{}</pre>
+      </section>
+      <section class="box">
+        <h2>المهام المجدولة (24/7)</h2>
+        <button id="btn-refresh-sched" class="sec">تحديث الجدولة</button>
+        <pre id="sched-out">{}</pre>
+      </section>
+    </div>
+  </div>
+
+  <div id="panel-sbom" class="hidden">
     <section class="box">
-      <h2>سجل المهام المنفذة</h2>
-      <div id="hist-box" class="muted">لا توجد مهام منفذة بعد.</div>
+      <h2>CycloneDX 1.6 Zero-Dependency SBOM (MIT License)</h2>
+      <button id="btn-load-sbom" class="sec">توليد وعرض الـ SBOM</button>
+      <pre id="sbom-out">{}</pre>
     </section>
   </div>
 </div>
@@ -118,6 +168,17 @@ function hdrs() {
   const k = $("opkey").value.trim();
   return k ? { "Content-Type": "application/json", "X-Haris-Operator-Key": k } : { "Content-Type": "application/json" };
 }
+
+document.querySelectorAll(".tab").forEach((btn) => {
+  btn.onclick = () => {
+    document.querySelectorAll(".tab").forEach((b) => b.classList.remove("active"));
+    btn.classList.add("active");
+    const target = btn.getAttribute("data-tab");
+    ["operator", "swarm", "skills", "sbom"].forEach((p) => {
+      $("panel-" + p).classList.toggle("hidden", p !== target);
+    });
+  };
+});
 
 async function loadRecipes() {
   const data = await (await fetch("/api/recipes")).json();
@@ -137,53 +198,56 @@ async function loadRecipes() {
 async function runGoal() {
   const goal = $("goal").value.trim();
   if (!goal) return;
-  const dry_run = $("dry").checked;
-  const res = await fetch("/api/run", { method: "POST", headers: hdrs(), body: JSON.stringify({ goal, dry_run }) });
-  const data = await res.json();
-  const box = $("steps-box");
-  box.textContent = "";
-  if (res.status !== 200) {
-    box.textContent = "خطأ (" + res.status + "): " + (data.reason || "تأكد من إدخال Operator Key");
-    return;
-  }
-  lastTaskId = data.reversible ? data.task_id : null;
-  $("btn-undo").style.display = lastTaskId ? "inline-block" : "none";
-  for (const s of (data.steps || [])) {
-    const div = document.createElement("div"); div.className = "step";
-    div.textContent = `[${s.verdict.toUpperCase()}] ${s.human_summary} (${s.hand}:${s.op})`;
-    box.appendChild(div);
-  }
-  $("raw-out").style.display = "block";
+  const resp = await fetch("/api/run", { method: "POST", headers: hdrs(), body: JSON.stringify({ goal, dry_run: $("dry").checked }) });
+  const data = await resp.json();
+  $("raw-out").classList.remove("hidden");
   $("raw-out").textContent = JSON.stringify(data, null, 2);
+  lastTaskId = data.task_id || null;
+  $("btn-undo").classList.toggle("hidden", !data.can_undo);
   loadHistory();
 }
 
 async function undoLast() {
   if (!lastTaskId) return;
-  const res = await fetch("/api/undo", { method: "POST", headers: hdrs(), body: JSON.stringify({ task_id: lastTaskId }) });
-  const data = await res.json();
-  $("raw-out").textContent = JSON.stringify(data, null, 2);
-  if (data.ok) { $("btn-undo").style.display = "none"; lastTaskId = null; }
-  loadHistory();
+  const resp = await fetch("/api/undo", { method: "POST", headers: hdrs(), body: JSON.stringify({ task_id: lastTaskId }) });
+  $("raw-out").textContent = JSON.stringify(await resp.json(), null, 2);
+  $("btn-undo").classList.add("hidden");
 }
 
 async function loadHistory() {
-  const res = await fetch("/api/history", { headers: hdrs() });
+  const resp = await fetch("/api/history", { headers: hdrs() });
+  if (!resp.ok) return;
+  const data = await resp.json();
   const box = $("hist-box");
-  if (res.status === 403) { box.textContent = "أدخل Operator Key لعرض سجل المهام."; return; }
-  const data = await res.json();
   box.textContent = "";
-  if (!data.items.length) { box.textContent = "لا توجد مهام بعد."; return; }
-  for (const it of data.items.slice(0, 10)) {
-    const div = document.createElement("div"); div.className = "step";
-    div.textContent = `[${it.status}] ${it.goal} (${it.elapsed_ms} ms)`;
-    box.appendChild(div);
+  for (const item of (data.items || [])) {
+    const d = document.createElement("div");
+    d.className = "step";
+    d.textContent = `${item.status} — ${item.goal}`;
+    box.appendChild(d);
   }
 }
 
 $("btn-run").onclick = runGoal;
 $("btn-undo").onclick = undoLast;
-$("goal").addEventListener("keydown", (e) => { if (e.key === "Enter") runGoal(); });
+$("btn-swarm").onclick = async () => {
+  const goals = $("swarm-goals").value.split("\\n").map((s) => s.trim()).filter(Boolean);
+  const resp = await fetch("/api/swarm", { method: "POST", headers: hdrs(), body: JSON.stringify({ goals, dry_run: true }) });
+  $("swarm-out").classList.remove("hidden");
+  $("swarm-out").textContent = JSON.stringify(await resp.json(), null, 2);
+};
+$("btn-refresh-skills").onclick = async () => {
+  const resp = await fetch("/api/skills", { headers: hdrs() });
+  $("skills-out").textContent = JSON.stringify(await resp.json(), null, 2);
+};
+$("btn-refresh-sched").onclick = async () => {
+  const resp = await fetch("/api/schedule", { headers: hdrs() });
+  $("sched-out").textContent = JSON.stringify(await resp.json(), null, 2);
+};
+$("btn-load-sbom").onclick = async () => {
+  const resp = await fetch("/api/sbom", { headers: hdrs() });
+  $("sbom-out").textContent = JSON.stringify(await resp.json(), null, 2);
+};
 loadRecipes();
 </script>
 </body>
@@ -201,17 +265,14 @@ def _is_valid_loopback_host(host_header: str | None) -> bool:
     return hostname in LOOPBACK_HOSTS
 
 
-def _is_valid_origin(origin_header: str | None) -> bool:
-    # Court fix (v1.0): loopback Host alone does not stop a cross-origin
-    # browser POST (CSRF) carrying a loopback Host. A present Origin must
-    # itself be loopback; absent Origin (non-browser clients) stays allowed.
+def _is_valid_loopback_origin(origin_header: str | None) -> bool:
     if not origin_header:
         return True
     try:
-        o_host = (urllib.parse.urlsplit(origin_header).hostname or "").lower()
+        parsed = urllib.parse.urlsplit(origin_header)
+        return parsed.scheme in ("http", "https") and (parsed.hostname or "").lower() in LOOPBACK_HOSTS
     except ValueError:
         return False
-    return o_host in LOOPBACK_HOSTS
 
 
 def make_studio_server(
@@ -225,6 +286,9 @@ def make_studio_server(
     if host not in LOOPBACK_HOSTS:
         raise ValueError(f"Refusing non-loopback bind host '{host}'")
     brain = HarisBrain(workspace_root=workspace_root, backend=backend)
+    swarm = HarisSwarm(max_workers=4)
+    compiler = SkillCompiler()
+    scheduler = HarisScheduler(lambda g: brain.run(g, dry_run=True).to_dict())
     op_key = (operator_key or os.environ.get("HARIS_OPERATOR_KEY") or secrets.token_hex(24)).strip()
 
     def _check_key(provided: str | None) -> bool:
@@ -270,7 +334,7 @@ def make_studio_server(
                 return None
             raw = self.rfile.read(cl) if cl else b"{}"
             try:
-                obj = json.loads(raw.decode("utf-8"))
+                obj = strict_json_loads(raw)
                 return obj if isinstance(obj, dict) else None
             except Exception:
                 return None
@@ -279,9 +343,6 @@ def make_studio_server(
             if not _is_valid_loopback_host(self.headers.get("Host")):
                 self._send_json(403, {"ok": False, "reason": "invalid_host_header"})
                 return
-            if not _is_valid_origin(self.headers.get("Origin")):
-                self._send_json(403, {"ok": False, "reason": "invalid_origin_header"})
-                return
             path = urllib.parse.urlsplit(self.path).path
             if path == "/":
                 self._send_html()
@@ -289,19 +350,29 @@ def make_studio_server(
             if path == "/api/recipes":
                 self._send_json(200, {"recipes": list_recipes()})
                 return
-            if path == "/api/history":
+            if path in ("/api/history", "/api/skills", "/api/schedule", "/api/sbom"):
                 if not _check_key(self.headers.get("X-Haris-Operator-Key")):
                     self._send_json(403, {"ok": False, "reason": "invalid_or_missing_operator_key"})
                     return
-                self._send_json(200, {"items": brain.history(limit=20)})
-                return
+                if path == "/api/history":
+                    self._send_json(200, {"items": brain.history(limit=20)})
+                    return
+                if path == "/api/skills":
+                    self._send_json(200, {"skills": compiler.list_skills()})
+                    return
+                if path == "/api/schedule":
+                    self._send_json(200, {"jobs": scheduler.list_jobs()})
+                    return
+                if path == "/api/sbom":
+                    self._send_json(200, generate_cyclonedx_sbom(version="3.0.0", repo_root=ROOT))
+                    return
             self._send_json(404, {"error": "not_found"})
 
         def do_POST(self) -> None:
             if not _is_valid_loopback_host(self.headers.get("Host")):
                 self._send_json(403, {"ok": False, "reason": "invalid_host_header"})
                 return
-            if not _is_valid_origin(self.headers.get("Origin")):
+            if not _is_valid_loopback_origin(self.headers.get("Origin")):
                 self._send_json(403, {"ok": False, "reason": "invalid_origin_header"})
                 return
             if not _check_key(self.headers.get("X-Haris-Operator-Key")):
@@ -327,6 +398,27 @@ def make_studio_server(
                     return
                 self._send_json(200, brain.undo(tid))
                 return
+            if path == "/api/swarm":
+                goals = body.get("goals")
+                if not isinstance(goals, list) or not goals or not all(isinstance(g, str) and g.strip() for g in goals):
+                    self._send_json(400, {"ok": False, "reason": "missing_goals_list"})
+                    return
+                dry = bool(body.get("dry_run", True))
+                tasks = [
+                    SwarmTask(f"t-{i+1}", g.strip(), (lambda gg=g.strip(): brain.run(gg, dry_run=dry).to_dict()))
+                    for i, g in enumerate(goals[:12])
+                ]
+                summary = swarm.run_parallel(tasks)
+                self._send_json(200, {
+                    "ok": summary.failed == 0,
+                    "total_tasks": summary.total_tasks,
+                    "succeeded": summary.succeeded,
+                    "failed": summary.failed,
+                    "wall_elapsed_ms": summary.wall_elapsed_ms,
+                    "speedup_ratio": summary.speedup_ratio,
+                    "results": [{"task_id": r.task_id, "ok": r.ok, "elapsed_ms": r.elapsed_ms, "error": r.error} for r in summary.results],
+                })
+                return
             self._send_json(404, {"error": "not_found"})
 
     srv = ThreadingHTTPServer((host, port), Handler)
@@ -335,14 +427,14 @@ def make_studio_server(
 
 def main(argv: list[str] | None = None) -> int:
     import argparse
-    ap = argparse.ArgumentParser(description="Haris ONE Personal Operator Studio")
+    ap = argparse.ArgumentParser(description="Haris ONE v3.0 Autonomous Operator Studio")
     ap.add_argument("--workspace", default=".")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8787)
     ap.add_argument("--backend", choices=["auto", "offline", "ollama", "gemini", "openai"], default="auto")
     args = ap.parse_args(argv)
     srv, _brain, op_key = make_studio_server(args.workspace, args.host, args.port, backend=args.backend)
-    print(f"Haris ONE Studio live at http://{args.host}:{args.port}/")
+    print(f"Haris ONE v3.0 Studio live at http://{args.host}:{args.port}/")
     print(f"Workspace: {Path(args.workspace).resolve()}")
     print(f"Operator Key: {op_key}")
     try:

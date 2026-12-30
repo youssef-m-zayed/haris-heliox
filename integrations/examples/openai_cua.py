@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """OpenAI CUA actions through Haris. No OpenAI SDK/key: gate the action
 dicts your CUA loop already produces. Run: python examples/openai_cua.py"""
 import os, sys

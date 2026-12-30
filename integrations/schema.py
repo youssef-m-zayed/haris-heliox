@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Generic action schema — one shape every agent/tool is translated into.
 
 Core kinds (the contract): click, type, open, exec, send, delete, pay.

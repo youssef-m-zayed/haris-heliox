@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Ed25519 execution receipts (RFC 8032), pure stdlib.
 
 Neon Phase-1 suggestion: every executed/blocked action leaves a

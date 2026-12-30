@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Haris ONE Reversible Hand & Speculative Dry-Run Engine (N9).
 
 Pure Python stdlib, fail-closed transactional filesystem hand:

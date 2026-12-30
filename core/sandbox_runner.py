@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Haris ONE OS-Level Subprocess Sandbox Hand (N14).
 
 Pure Python stdlib, fail-closed OS process isolation Hand:

@@ -1,12 +1,19 @@
-"""Haris ONE v2.0 Background Autonomous Job Scheduler (`core/scheduler.py`).
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Youssef Zayed
+"""Haris ONE v3.0 Background Autonomous Job Scheduler (`core/scheduler.py`).
 
-Run autonomous goals on an interval in the background ($0/mo — vs OpenAI
-Skydive's ~$43/hr foreground usage), with atomic JSON persistence
-(`~/.haris/jobs.json`) and instant global kill-switch enforcement.
+Hardened in Red-Team Round 7 (RT7-02):
+  - Bounded `max_jobs` cap (prevents disk/CPU DoS)
+  - Finite `interval_sec` validation (`1.0 <= interval_sec <= 31_536_000.0`)
+  - Never-List goal blocking before scheduling or execution
+  - Mandatory `redact_payload()` on all job exceptions and outcomes
+  - Full job lifecycle (`add_job`, `pause_job`, `resume_job`, `remove_job`, `list_jobs`)
+  - Symlink protection + orphan `.tmp` cleanup on atomic save
 """
 from __future__ import annotations
 
 import json
+import math
 import os
 import secrets
 import threading
@@ -16,7 +23,9 @@ from pathlib import Path
 from typing import Any, Callable
 
 from core.orchestrator import HarisOrchestrator
+from core.proof_chain import strict_json_loads
 from core.redactor import redact_payload
+from core.vision_loop import NeverWindowGuard
 
 
 def _haris_home() -> Path:
@@ -57,28 +66,37 @@ class HarisScheduler:
         jobs_path: Path | None = None,
         is_killed: Callable[[], bool] | None = None,
         orchestrator: HarisOrchestrator | None = None,
+        max_jobs: int = 100,
     ):
         self._executor = executor
         self._orchestrator = orchestrator or HarisOrchestrator()
         self.jobs_path = jobs_path or (_haris_home() / "jobs.json")
         self._is_killed = is_killed or (lambda: False)
+        self.max_jobs = max(1, min(max_jobs, 500))
         self._lock = threading.Lock()
         self._jobs: dict[str, ScheduledJob] = {}
         self._load()
 
     def _load(self) -> None:
-        if not self.jobs_path.exists():
+        if not self.jobs_path.exists() or self.jobs_path.is_symlink():
             return
         try:
-            raw = json.loads(self.jobs_path.read_text(encoding="utf-8"))
+            raw = strict_json_loads(self.jobs_path.read_text(encoding="utf-8"))
             if isinstance(raw, list):
-                for item in raw:
+                for item in raw[: self.max_jobs]:
                     if isinstance(item, dict) and item.get("job_id"):
-                        self._jobs[item["job_id"]] = ScheduledJob(
+                        goal = str(item.get("goal", ""))
+                        blocked, _ = NeverWindowGuard.is_blocked(goal)
+                        if blocked:
+                            continue
+                        iv = float(item.get("interval_sec", 3600.0))
+                        if not math.isfinite(iv) or iv < 1.0:
+                            iv = 3600.0
+                        self._jobs[str(item["job_id"])] = ScheduledJob(
                             job_id=str(item["job_id"]),
-                            name=str(item.get("name", "")),
-                            goal=str(item.get("goal", "")),
-                            interval_sec=max(1.0, float(item.get("interval_sec", 3600.0))),
+                            name=str(item.get("name", ""))[:120],
+                            goal=goal[:2000],
+                            interval_sec=min(iv, 31_536_000.0),
                             enabled=bool(item.get("enabled", True)),
                             last_run_at=float(item.get("last_run_at", 0.0)),
                             run_count=int(item.get("run_count", 0)),
@@ -89,20 +107,72 @@ class HarisScheduler:
 
     def _save(self) -> None:
         self.jobs_path.parent.mkdir(parents=True, exist_ok=True)
+        if self.jobs_path.is_symlink():
+            raise PermissionError(f"refusing to write through symlink: {self.jobs_path}")
         tmp = self.jobs_path.parent / f".jobs.{secrets.token_hex(6)}.tmp"
-        tmp.write_text(json.dumps([j.to_dict() for j in self._jobs.values()], indent=2, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, self.jobs_path)
+        try:
+            tmp.write_text(
+                json.dumps([j.to_dict() for j in self._jobs.values()], indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            try:
+                os.chmod(tmp, 0o600)
+            except OSError:
+                pass
+            os.replace(tmp, self.jobs_path)
+        except Exception:
+            tmp.unlink(missing_ok=True)
+            raise
 
     def add_job(self, name: str, goal: str, *, interval_sec: float = 3600.0) -> ScheduledJob:
         if not isinstance(name, str) or not name.strip() or not isinstance(goal, str) or not goal.strip():
             raise ValueError("name and goal must be non-empty strings")
-        if interval_sec < 1.0:
-            raise ValueError("interval_sec must be >= 1.0")
-        job = ScheduledJob(job_id=secrets.token_hex(6), name=name.strip(), goal=goal.strip(), interval_sec=float(interval_sec))
+        if isinstance(interval_sec, bool) or not isinstance(interval_sec, (int, float)) or not math.isfinite(interval_sec):
+            raise ValueError("interval_sec must be a finite number")
+        if interval_sec < 1.0 or interval_sec > 31_536_000.0:
+            raise ValueError("interval_sec must be between 1.0 and 31536000.0")
+        blocked, reason = NeverWindowGuard.is_blocked(goal)
+        if blocked:
+            raise PermissionError(f"never_list_scheduled_goal_blocked:{reason}")
         with self._lock:
+            if len(self._jobs) >= self.max_jobs:
+                raise ValueError(f"max_jobs_limit_reached:{self.max_jobs}")
+            clean_goal, _ = redact_payload(goal.strip())
+            job = ScheduledJob(
+                job_id=secrets.token_hex(6),
+                name=name.strip()[:120],
+                goal=str(clean_goal)[:2000],
+                interval_sec=float(interval_sec),
+            )
             self._jobs[job.job_id] = job
             self._save()
         return job
+
+    def pause_job(self, job_id: str) -> bool:
+        with self._lock:
+            j = self._jobs.get(job_id)
+            if not j:
+                return False
+            j.enabled = False
+            self._save()
+            return True
+
+    def resume_job(self, job_id: str) -> bool:
+        with self._lock:
+            j = self._jobs.get(job_id)
+            if not j:
+                return False
+            j.enabled = True
+            self._save()
+            return True
+
+    def remove_job(self, job_id: str) -> bool:
+        with self._lock:
+            if job_id not in self._jobs:
+                return False
+            del self._jobs[job_id]
+            self._save()
+            return True
 
     def list_jobs(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -121,51 +191,42 @@ class HarisScheduler:
         for j in due:
             if self._is_killed():
                 break
-            # Court fix (v2): a scheduled goal is an execution surface;
-            # judge it through the Guardian before the executor ever runs
-            # (a bank/OTP goal previously executed unchecked), and never
-            # surface a raw executor exception.
-            box: dict[str, Any] = {"exc": None}
-
-            def _exec(_snap: dict[str, Any], goal: str = j.goal) -> Any:
+            blocked, reason = NeverWindowGuard.is_blocked(j.goal)
+            if blocked:
+                res: Any = {"ok": False, "reason": reason}
+                status = "blocked"
+            else:
+                # Court fix (v2, re-applied v5): a scheduled goal is an
+                # execution surface; judge it through the Guardian before
+                # the executor ever runs (bank/OTP goal ran unchecked).
                 try:
-                    return self._executor(goal)
-                except Exception as exc:
-                    clean_exc, _ = redact_payload(f"{type(exc).__name__}: {exc}")
-                    box["exc"] = clean_exc
-                    return None
-
-            try:
-                outcome = self._orchestrator.run_action(
-                    "haris_scheduler",
-                    {
-                        "type": "read",
-                        "tool": "scheduled_goal",
-                        "target": j.name,
-                        "text": j.goal,
-                    },
-                    hand=_exec,
-                )
-                if not outcome.executed:
-                    res = {
-                        "error": f"guardian_{outcome.decision.verdict}:"
-                        + ",".join(outcome.decision.reasons)
-                    }
-                    status = outcome.decision.verdict
-                elif box["exc"] is not None:
-                    res = {"error": box["exc"]}
-                    status = "error"
-                else:
-                    res = outcome.output
-                    status = (
-                        str(res.get("status", "completed"))
-                        if isinstance(res, dict)
-                        else "completed"
+                    decision = self._orchestrator._gate.submit(
+                        "haris_scheduler",
+                        {
+                            "type": "read",
+                            "tool": "scheduled_goal",
+                            "target": j.name,
+                            "text": j.goal,
+                        },
                     )
-            except Exception as exc:
-                clean_exc, _ = redact_payload(f"{type(exc).__name__}: {exc}")
-                res = {"error": clean_exc}
-                status = "error"
+                    if decision.verdict != "allowed":
+                        res = {
+                            "error": f"guardian_{decision.verdict}:"
+                            + ",".join(decision.reasons)
+                        }
+                        status = decision.verdict
+                    else:
+                        raw_res = self._executor(j.goal)
+                        res, _ = redact_payload(raw_res)
+                        status = (
+                            str(res.get("status", "completed"))
+                            if isinstance(res, dict)
+                            else "completed"
+                        )
+                except Exception as exc:
+                    clean_err, _ = redact_payload(f"{type(exc).__name__}: {exc}")
+                    res = {"error": clean_err}
+                    status = "error"
             with self._lock:
                 j.last_run_at = ts
                 j.run_count += 1

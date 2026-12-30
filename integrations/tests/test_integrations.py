@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Haris ONE integrations tests — stdlib unittest, no keys, no network
 (loopback HTTP test binds 127.0.0.1 ephemeral port only).
 

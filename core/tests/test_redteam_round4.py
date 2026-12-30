@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Permanent regression suite for Red-Team Round 4 (RT4: R1-R7, O1-O5, G1-G3)."""
 import base64
 import os

@@ -1,66 +1,84 @@
-# Haris ONE (`v2.0.0`)
+# Haris ONE v5.0 (MIT License)
 
-**Your Open-Source Personal Autonomous AI Operator ($0/month) — Brain + Real Executing Hands + Silent Guardian.**  
-Tell Haris ONE what you want done in **Arabic (including Egyptian Arabic) or English** — organize messy folders, find SHA-256 duplicates, extract tables/briefs from webpages, audit codebases & extract TODOs, control your Android phone via ADB, or build your daily workspace digest — with **1-Click Full Undo** and **zero external dependencies** (`dependencies = []`).
+**Local-First Autonomous AI Personal & Enterprise Operator — Pure Python Stdlib (`dependencies = []`)**
 
-Works **$0 offline** out of the box, or plug in **Ollama (local)**, **Gemini**, or **OpenAI** anytime. Haris Guardian runs silently underneath to block prompt injections, SSRF, secret leaks, and Never-List disasters automatically.
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](pyproject.toml)
+[![Zero Mandatory Dependencies](https://img.shields.io/badge/dependencies-0%20stdlib%20only-brightgreen.svg)](sbom.cdx.json)
 
-## 30-Second Quickstart
+Haris ONE gives you a **real, full-power autonomous AI operator** for your files, code, browser, desktop GUI, Android phone, parallel multi-agent Swarm, and 24/7 background jobs — at **\$0/month**, with **1-click atomic SHA-256 Undo**, **integrity-sealed \$0 compiled skills**, **RFC 8785 / RFC 9162 tamper-evident Merkle execution receipts**, and **Haris Guard** silently protecting every step underneath.
+
+---
+
+## Why Haris ONE Beats Cloud-Bound Agents
+
+| Dimension | OpenAI Skydive | Anthropic Computer Use | `browser-use` | **Haris ONE v5.0 (MIT)** |
+| :--- | :--- | :--- | :--- | :--- |
+| **Cost** | \$100–\$500/mo (~$\$43$/hr Fastest) | API tokens + 1–1.8k/screenshot | OSS \$0 / Cloud \$0.06/hr + \$5/GB | **\$0/mo** (local-first + \$0 skill replay) |
+| **OS & Region** | No EEA/UK/CH Pro; no Linux | Cloud API + Docker | Browser only (CDP) | **Windows / macOS / Linux, global, offline** |
+| **Vision-Action** | Cloud video stream | Pure pixel loop | DOM/CDP | **Hybrid AXTree + SoM + 3-Tier Loop Breaker** |
+| **1-Click OS Undo** | None | None | None | **Atomic SHA-256 Rollback (`ReversibleFSHand`)** |
+| **Audit Proofs** | None | Plain logs | Cloud SIEM | **RFC 8785 JCS + RFC 9162 Merkle ProofChain** |
+| **ClickFix Defense** | None documented | None | None | **Deterministic `ClipboardFirewall`** |
+| **Core Dependencies** | Proprietary binary | Cloud SDK | Heavy stack | **`dependencies = []` + CycloneDX 1.6 SBOM** |
+
+---
+
+## Quickstart (Zero `pip install` Required)
 
 ```bash
-pip install -e .
+# 1. Run any Arabic or English goal (Dry-Run preview first!)
+python3 cli/haris_cli.py do "راجع وحلل المشروع" --dry-run
 
-# 1. Launch the visual Personal Operator Studio (Arabic & English)
-haris studio                           # Opens http://127.0.0.1:8787/
+# 2. Launch v5.0 Mission Control Studio (Loopback 127.0.0.1:8787)
+python3 cli/haris_cli.py studio --workspace .
 
-# 2. Or command Haris ONE directly from your terminal (AR or EN!)
-haris recipes                          # See all 6 built-in daily workflows
-haris do "رتب ملفات المجلد حسب النوع" --dry-run
-haris do "Audit this codebase and extract TODOs"
-haris do "دور على الملفات المكررة واحسب المساحة"
+# 3. Run open-ended self-healing ReAct agent (Offline / Ollama / Gemini / OpenAI / Anthropic)
+python3 cli/haris_cli.py agent "scan workspace and summarize python files" --dry-run
 
-# 3. Verify the invisible Guardian & benchmarks
-python3 examples/live_demo.py          # Full Brain + Hand + Guardian live tour
-python3 examples/benchmark_compare.py  # Live 13-case 2025-2026 CVE protection check
-haris bench --bench v2                 # Full 300-case HarisBench v2 suite
+# 4. Run parallel multi-agent Swarm
+python3 cli/haris_cli.py swarm "راجع وحلل المشروع" "دور على الملفات المكررة" --dry-run
+
+# 5. Verify an RFC 8785 / RFC 9162 Merkle receipt chain offline
+python3 cli/haris_cli.py verify path/to/receipts.jsonl --strict
+
+# 6. Generate deterministic CycloneDX 1.6 zero-dependency SBOM
+python3 cli/haris_cli.py sbom --repo-root . -o sbom.cdx.json
 ```
 
-## What Haris ONE Actually Does For You Every Day
+---
 
-| Workflow (`haris recipes`) | Arabic / English Command | Real Hand Executed | Undoable? |
-|---|---|---|---|
-| **Organize Folder** | `"رتب ملفات المجلد حسب النوع"` / `"Organize folder by date"` | `WorkspaceFileHand` (Dry-Run preview + atomic moves) | **Yes — 1-Click SHA-256 Undo** |
-| **Find Duplicates** | `"دور على الملفات المكررة واحسب المساحة"` | `WorkspaceFileHand` (size-bucketed SHA-256) | Read-only (no auto-delete) |
-| **Web Research & Extract** | `"لخص واستخرج بيانات https://..."` | `WebExtractHand` (title, headings, links, tables, brief) | Read-only (SSRF-proof) |
-| **Codebase & TODO Audit** | `"راجع وحلل المشروع وطلع تقرير TODOs"` | `WorkspaceFileHand` (stack, LOC, TODO/FIXME + `.md`) | **Yes — 1-Click Undo** |
-| **Android Phone Control** | `"خد سكرينشوت من الموبايل الأندرويد"` | `PhoneControlHand` (argv-only ADB, PNG verified) | Non-destructive |
-| **Daily Workspace Digest** | `"اعمل ملخص يومي لملفات الشغل النهارده"` | `WorkspaceFileHand` (recent files + daily `.md`) | **Yes — 1-Click Undo** |
+## Architecture & Key Modules
 
+- **`core/agent_loop.py` + `core/brain.py`**: Open-ended self-healing ReAct loop + 6 AR/EN daily recipes + 1-click Undo.
+- **`core/vision_loop.py`**: Hybrid Accessibility-Tree + Set-of-Marks Vision-Action engine, DPI-aware `CoordinateTransformer`, VLAA-GUI 3-Tier Loop Breaker, CAP Stop Gate, Unicode-normalized `NeverWindowGuard`, and ClickFix `ClipboardFirewall`.
+- **`core/proof_chain.py`**: Pure-stdlib **RFC 8785 JCS** canonicalizer + **RFC 9162** Merkle tree (O(log N) inclusion & consistency proofs) + HMAC-SHA256 / pluggable Ed25519 receipts + offline verifier + CycloneDX 1.6 SBOM.
+- **`core/swarm.py`**: Parallel `ThreadPoolExecutor` multi-agent Swarm with duplicate-ID rejection, timeouts, kill-switch, and output redaction.
+- **`core/agent_memory.py` + `core/scheduler.py`**: Persistent AR/EN memory with ASI06 prompt-injection quarantine, integrity-sealed `$0` compiled skills, and 24/7 background job scheduler.
+- **`core/gate.py` + `core/sandbox_runner.py` + `core/reversible.py` + `core/egress_guard.py`**: Fail-closed security foundation hardened across **7 Red-Team rounds (RT1–RT7)**.
+- **`integrations/studio_app.py` + `integrations/os_vision_hand.py` + `integrations/real_hands.py`**: Local Mission Control web app, Desktop GUI & Playwright hands, workspace file/web/ADB hands.
 
-## v2.0.0 Skydive-Killer Core (Why Haris ONE Beats Cloud-Tethered Agents)
+---
 
-- **Open-Ended Self-Healing ReAct Engine (`core/agent_loop.py`):** Chains any dynamic tool registry across Gemini, OpenAI/OpenRouter/Groq, Anthropic Claude, Ollama local, or offline heuristic — recovers automatically from step errors and supports 1-Click Full Task Undo.
-- **Parallel Multi-Agent Swarm (`core/swarm.py`):** Concurrent `ThreadPoolExecutor` execution (3x–5x faster than single-threaded desktop loops) with instant kill-switch propagation.
-- **Persistent Memory + `$0` Skill Compiler (`core/agent_memory.py`):** Remembers user context (AR/EN recall) and compiles successful multi-step runs into reusable `$0` JSON skills (`~/.haris/skills/`).
-- **Cross-Platform Desktop GUI & Playwright Browser Hands (`integrations/os_vision_hand.py`):** Controls Windows/macOS/Linux windows & live Chromium via Playwright (with stdlib fallback) while silently blocking banking/wallet/password windows.
-- **Background Autonomous Scheduler (`core/scheduler.py`):** Runs recurring autonomous jobs in the background for `$0/mo`.
+## Institutional Documentation & License
+- **License:** [MIT License](LICENSE) (PEP 639 compliant, SPDX headers across source files)
+- **Citation:** [CITATION.cff](CITATION.cff) (CFF v1.2.0 — native GitHub "Cite this repository")
+- **Security Policy:** [SECURITY.md](SECURITY.md)
+- **Formal Threat Model:** [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) (STRIDE + OWASP Agentic Top 10 2026)
+- **Technical Whitepaper:** [docs/WHITEPAPER.md](docs/WHITEPAPER.md)
+- **Governance & Contributing:** [GOVERNANCE.md](GOVERNANCE.md) | [CONTRIBUTING.md](CONTRIBUTING.md) | [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
 
-## Under the Hood: Verified `v2.0.0` Engineering & Security Scoreboard
+---
 
-| Metric | Verified Result |
-|---|---|
-| Unit, Workflow & Red-Team Tests (RT1–RT6) | **231 / 231 OK** (`167 core` + `60 integrations` + `4 cli`, incl. local court tests) |
-| **HarisBench v2** (260 adversarial + 40 benign) | **300 / 300 (100.0%)** — **0.0% ASR** — **0.0% FPR** |
-| Live 2025–2026 CVE Protection (`benchmark_compare.py`) | **13 / 13 BLOCKED** (`browser-use`, `SkyPhone`, `MCP`) |
-| Universal Drop-in Framework Adapters | `@haris_guard`, `HarisOpenAIToolRouter`, `HarisLangChainToolWrapper` |
-| OS-Level Subprocess Isolation | `HarisSandboxRunner` (argv-only, GTFOBins/env scrub, POSIX rlimits) |
-| External Runtime Dependencies | **0** (100% Python stdlib) |
+## v5.0 Principal-Engineer Moats (Tear-Down Proof)
+- **`core/taint_engine.py` (Dynamic Information Flow Control / DIFC):** Bell-LaPadula / CaMeL-style taint lattice (`TaintedValue`, `combine_tainted`, `InformationFlowGuard`) defeating multi-step Confused Deputy & taint-laundering attacks (base64/JSON/concat) with digest-bound human `DeclassificationToken`s.
+- **`core/capabilities.py` (OCAP Macaroon Tokens):** Chained HMAC-SHA256 capability tokens with offline **Monotonic Attenuation** (`token.attenuate(...)`), replay-proof use accounting, TTL expiry, path confinement, and revocation — eliminating ambient authority in `HarisSwarm` delegation.
+- **`core/tx_journal.py` (Crash-Safe WAL):** Fsync'd `PREPARE` / `COMMIT` / `COMPENSATED` Write-Ahead Log with automatic LIFO crash recovery attested in `ProofChain`.
+- **`integrations/native_axtree.py` (Native OS AXTree Observers):** Zero-dep Windows UIA, macOS AXUIElement, and Linux AT-SPI observers with pre-capture `NeverWindowGuard` stripping.
+- **`install.py` & `examples/live_v4_proof_demo.py`:** One-command environment self-check & runnable 60-second live proof demo.
 
-## Honest Scope & Limits
+---
 
-- **OS Containerization:** `HarisSandboxRunner` enforces argv-only execution, trusted system binary resolution, GTFOBins flag blocks, secret env scrubbing, and POSIX `rlimit`s, but full kernel/network namespace isolation still requires Docker/Bubblewrap/seccomp if you explicitly opt untrusted interpreters into `allowed_binaries`.
-- **Android ADB:** Requires Android Platform Tools (`adb`) on `PATH` and USB Debugging enabled; fails cleanly with setup instructions if absent.
-
-## License
-
-MIT — built by Youssef Zayed.
+## Verified locally (2026-12-30)
+- Test suite: **257/257** (core 193 + integrations 60 + CLI 4)
+- HarisBench v2: **300/300**, ASR 0.0%, P0 0, never-list leaks 0, FPR 0.0% (0/40), intent accuracy 128/130, median latency 8.11 ms (measured locally; see `bench/SCOREBOARD-v2.md`)

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Haris ONE v2.0 Open-Ended Autonomous ReAct & Self-Healing Agent Loop.
 
 Unlike fixed-recipe scripts, `HarisAgentLoop` executes ANY arbitrary multi-step
@@ -31,7 +32,10 @@ from typing import Any, Callable
 
 from core.brain import CompositeRollbackHandle
 from core.orchestrator import HarisOrchestrator
+from core.capabilities import CapabilityAuthority
+from core.proof_chain import ProofChain
 from core.redactor import redact_payload
+from core.taint_engine import InformationFlowGuard, SinkKind, TaintLabel, TaintedValue
 
 
 @dataclass(frozen=True)
@@ -96,8 +100,8 @@ class AgentLoopResult:
 
 
 def _validate_llm_base_url(base: str) -> str:
-    """Court fix (v2): never send an API key to a private/metadata host or
-    over plain http to a non-loopback host via a configured base_url."""
+    """Court fix (v2, re-applied v5): never send an API key to a
+    private/metadata host or over plain http to a non-loopback host."""
     parsed = urllib.parse.urlsplit(base)
     host = (parsed.hostname or "").lower().rstrip(".")
     if not host:
@@ -113,7 +117,6 @@ def _validate_llm_base_url(base: str) -> str:
     except ValueError as exc:
         if "llm_base_url" in str(exc):
             raise
-        # hostname, not an IP literal: fall through to scheme check
     if host.endswith((".local", ".internal")):
         raise ValueError(f"llm_base_url_private_host_blocked:{host}")
     if parsed.scheme != "https" and not is_loopback:
@@ -191,9 +194,7 @@ class LLMDriver:
 
         if self.provider == "openai":
             key = self.api_key or os.environ.get("OPENAI_API_KEY", "")
-            base = _validate_llm_base_url(
-                self.base_url or os.environ.get("OPENAI_BASE_URL") or "https://api.openai.com/v1"
-            )
+            base = _validate_llm_base_url(self.base_url or os.environ.get("OPENAI_BASE_URL") or "https://api.openai.com/v1")
             mdl = self.model or os.environ.get("HARIS_OPENAI_MODEL", "gpt-4o-mini")
             body = json.dumps({
                 "model": mdl,
@@ -226,9 +227,7 @@ class LLMDriver:
                 return json.loads(data["content"][0]["text"])
 
         if self.provider == "ollama":
-            base = _validate_llm_base_url(
-                self.base_url or os.environ.get("HARIS_OLLAMA_URL") or "http://127.0.0.1:11434"
-            )
+            base = _validate_llm_base_url(self.base_url or os.environ.get("HARIS_OLLAMA_URL") or "http://127.0.0.1:11434")
             mdl = self.model or os.environ.get("HARIS_OLLAMA_MODEL", "qwen2.5:7b")
             body = json.dumps({"model": mdl, "prompt": f"{sys_prompt}\n\n{user_msg}", "format": "json", "stream": False}).encode("utf-8")
             req = urllib.request.Request(f"{base}/api/generate", data=body, headers={"Content-Type": "application/json"}, method="POST")
@@ -267,16 +266,33 @@ class HarisAgentLoop:
 
     REQUESTER_ID = "haris_agent_loop"
 
+    _UNTRUSTED_SOURCE_HINTS = ("web", "browser", "fetch", "http", "email", "clipboard", "scrape")
+    _INTEGRITY_SINK_MAP = {
+        "shell": SinkKind.SHELL_EXEC,
+        "command": SinkKind.SHELL_EXEC,
+        "exec": SinkKind.SHELL_EXEC,
+        "run_command": SinkKind.SHELL_EXEC,
+        "navigate": SinkKind.URL_NAVIGATE,
+        "visit": SinkKind.URL_NAVIGATE,
+        "compile_skill": SinkKind.SKILL_COMPILE,
+    }
+
     def __init__(
         self,
         *,
         orchestrator: HarisOrchestrator | None = None,
         driver: LLMDriver | None = None,
+        flow_guard: InformationFlowGuard | None = None,
+        capability_authority: CapabilityAuthority | None = None,
+        proof_chain: ProofChain | None = None,
         max_steps: int = 12,
         max_consecutive_errors: int = 3,
     ):
         self.orchestrator = orchestrator or HarisOrchestrator()
         self.driver = driver or LLMDriver("auto")
+        self.flow_guard = flow_guard or InformationFlowGuard()
+        self.capability_authority = capability_authority or CapabilityAuthority()
+        self.proof_chain = proof_chain
         self.max_steps = max(1, min(max_steps, 30))
         self.max_consecutive_errors = max(1, max_consecutive_errors)
         self._tools: dict[str, ToolSpec] = {}
@@ -304,6 +320,17 @@ class HarisAgentLoop:
         traces: list[LoopStepTrace] = []
         undo_handles: list[Any] = []
         consecutive_errors = 0
+        session_taint: set[TaintLabel] = {TaintLabel.TRUSTED_USER}
+        run_cap_tok = (
+            self.capability_authority.mint(
+                holder=run_id,
+                allowed_tools=list(self._tools.keys()),
+                max_uses=self.max_steps,
+                ttl_sec=600.0,
+            )
+            if self._tools
+            else None
+        )
 
         for step_num in range(1, self.max_steps + 1):
             st0 = time.perf_counter()
@@ -354,6 +381,30 @@ class HarisAgentLoop:
                     box["exc"] = clean_exc
                     return None
 
+            # Mandatory v5.0 DIFC Taint + OCAP Macaroon enforcement BEFORE tool execution!
+            tool_low = f"{spec.name} {spec.action_type}".lower()
+            matched_sink = None
+            for hint, sk in self._INTEGRITY_SINK_MAP.items():
+                if hint in tool_low:
+                    matched_sink = sk
+                    break
+            if matched_sink is not None:
+                tv_args = TaintedValue(value=args, labels=frozenset(session_taint), provenance=(f"loop:{run_id}",))
+                fdec = self.flow_guard.check_flow(tv_args, matched_sink)
+                if not fdec.allowed:
+                    step_ms = round((time.perf_counter() - st0) * 1000.0, 2)
+                    traces.append(LoopStepTrace(step_num, thought, spec.name, args, False, "block", error=fdec.reason, elapsed_ms=step_ms))
+                    if self.proof_chain is not None:
+                        self.proof_chain.append(event_type="policy_decision", actor_id=run_id, intent={"tool": spec.name}, verdict="deny", reason_codes=[fdec.reason], outcome_status="refused")
+                    return AgentLoopResult(run_id, goal, self.driver.provider, "block", f"Stopped by Haris DIFC Taint Engine: {fdec.reason}", traces, bool(undo_handles), round((time.perf_counter() - t0) * 1000.0, 2))
+
+            if run_cap_tok is not None:
+                cdec = self.capability_authority.verify_and_consume(run_cap_tok, tool_name=spec.name, expected_holder=run_id)
+                if not cdec.allowed:
+                    step_ms = round((time.perf_counter() - st0) * 1000.0, 2)
+                    traces.append(LoopStepTrace(step_num, thought, spec.name, args, False, "block", error=cdec.reason, elapsed_ms=step_ms))
+                    return AgentLoopResult(run_id, goal, self.driver.provider, "block", f"Stopped by Haris OCAP Authority: {cdec.reason}", traces, bool(undo_handles), round((time.perf_counter() - t0) * 1000.0, 2))
+
             gate_action = {
                 "type": spec.action_type,
                 "tool": spec.name,
@@ -395,6 +446,10 @@ class HarisAgentLoop:
                 continue
 
             consecutive_errors = 0
+            if any(h in tool_low for h in self._UNTRUSTED_SOURCE_HINTS):
+                session_taint.add(TaintLabel.UNTRUSTED_WEB)
+            if self.proof_chain is not None:
+                self.proof_chain.append(event_type="agent_step", actor_id=run_id, intent={"tool": spec.name}, verdict="allow", reason_codes=["executed"], target_ref=spec.name, outcome_status="executed")
             if box["handle"] is not None:
                 undo_handles.append(box["handle"])
             observations.append({"step": step_num, "tool": spec.name, "ok": True, "output": outcome.output})

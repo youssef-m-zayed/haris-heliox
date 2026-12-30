@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Permanent Red-Team Round 5 (RT5) regression suite locking all 20 findings."""
 from __future__ import annotations
 

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Neon Phase-1 slice tests: policy, Ed25519 receipts, secret broker,
 kill-trigger metrics. Run: python3 -m unittest discover -s core/tests"""
 import sys

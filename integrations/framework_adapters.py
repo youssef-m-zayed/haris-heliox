@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Haris ONE Zero-Dependency Universal Agent Framework Adapters (N15).
 
 Pure Python stdlib drop-in adapters that guard ANY AI agent framework without

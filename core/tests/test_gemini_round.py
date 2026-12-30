@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Gemini adversarial round 2026-12-30: 8 attacks, Muse implemented fixes.
 Before fix: 6/8 passed silently (allowed). After: 8/8 expected verdicts.
 Run: python3 -m unittest discover -s ~/workspace/haris-global/core/tests

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Kill/pivot trigger metrics (Neon Phase-1 suggestion), stdlib only.
 
 Neon's triggers, made measurable instead of rhetorical:

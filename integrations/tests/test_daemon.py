@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Tests for integrations/haris_daemon.py (N3): loopback HTTP security proxy."""
 import json
 import os

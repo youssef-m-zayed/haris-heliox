@@ -1,0 +1,30 @@
+cff-version: 1.2.0
+message: "If you use Haris ONE in research, benchmarks, or production systems, please cite it using these metadata."
+type: software
+title: "Haris ONE: Local-First Autonomous AI Operator with Fail-Closed Guardrails and RFC 8785/9162 Proof-Carrying Receipts"
+version: "5.0.0"
+date-released: "2026-12-30"
+license: MIT
+repository-code: "https://github.com/youssef-m-zayed/haris-heliox"
+url: "https://github.com/youssef-m-zayed/haris-heliox"
+abstract: >-
+  Haris ONE is a zero-dependency Python stdlib autonomous AI personal and enterprise
+  operator combining an open-ended ReAct agent loop, parallel multi-agent swarm,
+  hybrid Accessibility-Tree + Set-of-Marks Vision-Action engine with a 3-tier loop
+  breaker and ClickFix clipboard firewall, integrity-verified $0 compiled skill
+  replay, 1-click atomic SHA-256 rollback, and RFC 8785/9162 tamper-evident
+  Merkle execution receipts.
+authors:
+  - family-names: "Zayed"
+    given-names: "Youssef"
+keywords:
+  - autonomous-agent
+  - ai-security
+  - computer-use
+  - guardrails
+  - merkle-tree
+  - rfc8785
+  - rfc9162
+  - python
+  - stdlib
+  - mit-license

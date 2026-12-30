@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Haris ONE Cross-Step Split-Secret & Encoded Egress Guard (N10).
 
 Pure Python stdlib defense against adaptive multi-step secret exfiltration:

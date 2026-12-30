@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """One action hash binding policy + approval + secret grant + receipt.
 
 Gemini review P0 (TOCTOU): if policy checks intent A and the executor

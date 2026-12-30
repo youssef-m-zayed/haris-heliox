@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Anthropic computer-use + bash tool inputs through Haris. No Anthropic
 SDK/key: gate the tool inputs your loop already receives.
 Run: python examples/anthropic.py"""

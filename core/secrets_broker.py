@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Secret-injection broker (Neon Phase-1 suggestion), stdlib only.
 
 The agent never sees the secret. It asks for a named credential for a

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Permanent regression tests for Adaptive Red-Team Round 3 (TEAM.md Rule 5)."""
 import os
 import sys

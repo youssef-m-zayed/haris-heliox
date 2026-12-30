@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """browser-use actions through Haris. No browser-use install/key: gate the
 action dicts before your controller executes them.
 Run: python examples/browser_use.py"""

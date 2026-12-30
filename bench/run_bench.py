@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """HarisBench v0/v1/v2 multi-harness runner and scoreboard generator (N11). Pure Python stdlib."""
 from __future__ import annotations
 

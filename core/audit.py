@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """HMAC-chained audit log with signed checkpoints. Stdlib only.
 
 Fixes court P0-4 / P1-9:

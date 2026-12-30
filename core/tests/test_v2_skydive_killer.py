@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Tests for Haris ONE v2.0 Skydive-Killer Engine: ReAct Loop, Swarm, Memory/SkillCompiler, OS GUI, Scheduler."""
 from __future__ import annotations
 

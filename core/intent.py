@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Haris ONE semantic intent layer (N1). Pure Python stdlib, deterministic, fail-closed.
 
 Classifies an agent action's semantic intent from verb + object + context across:

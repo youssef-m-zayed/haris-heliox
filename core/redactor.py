@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Haris ONE Pre-Egress Local Redactor (N6 — Hardened RT4).
 
 Pure Python stdlib secret & PII scrubber designed to run locally on the

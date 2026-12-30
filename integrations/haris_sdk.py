@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Haris ONE SDK — the fail-closed gate every agent action passes.
 
     from haris_sdk import HarisClient

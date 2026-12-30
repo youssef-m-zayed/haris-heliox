@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """ANY existing tool through Haris in <10 lines. Run: python examples/any_tool.py"""
 import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))

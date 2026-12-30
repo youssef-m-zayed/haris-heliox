@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Haris ONE MCP server — decide / approve / audit / schema over stdio.
 
 Any MCP client (agent host) asks Haris before acting; see MCP-SPEC.md.

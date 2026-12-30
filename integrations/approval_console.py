@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Haris ONE Out-of-Band Loopback Approval & Ed25519 Receipt Console (N13).
 
 Pure Python stdlib, loopback-only (`127.0.0.1` / `localhost` / `::1`) web

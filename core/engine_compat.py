@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """S1 + N12 Core-to-Surface Engine Adapter: binds core.Gate + AuditLog + Ed25519 Receipts to SDK/MCP/Daemon.
 
 Pure Python stdlib, fail-closed, zero legacy haris_v2.py dependency.

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Haris ONE Autonomous Brain & Personal Operator Runtime (v1.0).
 
 Pure Python stdlib Brain + Real Hands + Invisible Guardian:

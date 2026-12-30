@@ -1,19 +1,26 @@
-"""Haris ONE v2.0 Parallel Multi-Agent Swarm Orchestrator (`core/swarm.py`).
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Youssef Zayed
+"""Haris ONE v5.0 Kernel-Unified Parallel Multi-Agent Swarm (`core/swarm.py`).
 
-Executes multiple independent subtasks concurrently via `ThreadPoolExecutor`
-(3x-5x faster than single-threaded desktop agents like Skydive), with:
-  - Shared `HarisOrchestrator` kill-switch enforcement across all workers
-  - Per-worker timing, exception isolation, and secret redaction
-  - Deterministic result ordering matching input task order
+Every Swarm worker is cryptographically constrained by:
+  - **OCAP Macaroon Monotonic Attenuation** (`core.capabilities.CapabilityAuthority`):
+    mints a per-worker attenuated token (`max_uses=1`, `ttl_sec`, `read_only`,
+    bound to `expected_holder=task.task_id`) before invoking `task.fn()`.
+  - **RFC 8785/9162 ProofChain Attestation** (when `proof_chain` is attached).
+  - Duplicate `task_id` fail-closed rejection, `max_tasks` cap, non-blocking
+    worker timeouts, thread-safe kill-switch, and output/error secret redaction.
 """
 from __future__ import annotations
 
+import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError, as_completed
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from core.capabilities import CapabilityAuthority, CapabilityToken, Caveat
 from core.orchestrator import HarisOrchestrator
+from core.proof_chain import ProofChain
 from core.redactor import redact_payload
 
 
@@ -22,6 +29,8 @@ class SwarmTask:
     task_id: str
     description: str
     fn: Callable[[], Any]
+    read_only: bool = True
+    is_mutating: bool = False
 
 
 @dataclass(frozen=True)
@@ -33,6 +42,7 @@ class SwarmWorkerResult:
     error: str | None = None
     elapsed_ms: float = 0.0
     redaction_count: int = 0
+    ocap_token_id: str | None = None
 
 
 @dataclass
@@ -47,34 +57,121 @@ class SwarmSummary:
 
 
 class HarisSwarm:
-    """Parallel worker swarm with kill-switch propagation and output redaction."""
+    """Parallel worker swarm with mandatory OCAP Macaroon attenuation & ProofChain."""
 
-    def __init__(self, *, orchestrator: HarisOrchestrator | None = None, max_workers: int = 6):
+    def __init__(
+        self,
+        *,
+        orchestrator: HarisOrchestrator | None = None,
+        capability_authority: CapabilityAuthority | None = None,
+        proof_chain: ProofChain | None = None,
+        max_workers: int = 6,
+        max_tasks: int = 64,
+        timeout_sec: float = 30.0,
+    ):
         self.orchestrator = orchestrator or HarisOrchestrator()
+        try:  # warm intent regex compile outside worker timeout budget
+            from core.intent import classify_intent as _warm
+            _warm({"type": "read", "text": "warmup"})
+        except Exception:
+            pass
+        self.capability_authority = capability_authority or CapabilityAuthority()
+        self.proof_chain = proof_chain
         self.max_workers = max(1, min(max_workers, 16))
-        self.killed = False
+        self.max_tasks = max(1, min(max_tasks, 256))
+        self.timeout_sec = max(0.1, float(timeout_sec))
+        self._kill_event = threading.Event()
+
+    @property
+    def killed(self) -> bool:
+        return self._kill_event.is_set()
 
     def kill(self) -> None:
-        self.killed = True
+        self._kill_event.set()
 
     def resume(self) -> None:
-        self.killed = False
+        self._kill_event.clear()
 
-    def _run_one(self, task: SwarmTask) -> SwarmWorkerResult:
+    def _is_killed(self) -> bool:
+        gate_obj = getattr(self.orchestrator, "_gate", getattr(self.orchestrator, "gate", None))
+        return (
+            self._kill_event.is_set()
+            or getattr(self.orchestrator, "killed", False)
+            or (gate_obj is not None and getattr(gate_obj, "killed", False))
+        )
+
+    def _record_proof(self, task: SwarmTask, ok: bool, reason: str) -> None:
+        if self.proof_chain is not None:
+            self.proof_chain.append(
+                event_type="swarm_worker",
+                actor_id=f"swarm:{task.task_id}",
+                intent={"task_id": task.task_id, "description": task.description},
+                verdict="allow" if ok else "deny",
+                reason_codes=[reason],
+                target_kind="state",
+                target_ref=task.task_id,
+                outcome_status="executed" if ok else "failed",
+            )
+
+    def _run_one(self, task: SwarmTask, worker_tok: CapabilityToken) -> SwarmWorkerResult:
         t0 = time.perf_counter()
-        gate_obj = getattr(self.orchestrator, '_gate', getattr(self.orchestrator, 'gate', None))
-        if self.killed or getattr(self.orchestrator, 'killed', False) or (gate_obj is not None and getattr(gate_obj, 'killed', False)):
-            return SwarmWorkerResult(task.task_id, task.description, False, error="kill_switch_active", elapsed_ms=0.0)
-        # Court fix (v2): a swarm task is an execution surface, so its
-        # description must pass the Guardian (never-list included) BEFORE
-        # fn runs — kill-switch + output redaction alone let a bank/OTP
-        # task execute. Route through the orchestrator like agent_loop.
-        box: dict[str, Any] = {"exc": None}
+        if self._is_killed():
+            self._record_proof(task, False, "kill_switch_active")
+            return SwarmWorkerResult(task.task_id, task.description, False, error="kill_switch_active", elapsed_ms=0.0, ocap_token_id=worker_tok.token_id)
 
-        def _exec(_snap: dict[str, Any]) -> Any:
-            try:
-                return task.fn()
-            except Exception as exc:  # surfaced redacted below, never raw
+        # Mandatory OCAP Macaroon verification before worker executes!
+        cap_dec = self.capability_authority.verify_and_consume(
+            worker_tok,
+            tool_name=task.task_id,
+            is_mutating=task.is_mutating,
+            expected_holder=task.task_id,
+        )
+        if not cap_dec.allowed:
+            self._record_proof(task, False, cap_dec.reason)
+            return SwarmWorkerResult(
+                task.task_id, task.description, False, error=cap_dec.reason, elapsed_ms=0.0, ocap_token_id=worker_tok.token_id
+            )
+
+        # Court fix (v2, re-applied v5): a swarm task is an execution
+        # surface; its description must pass the Guardian (never-list
+        # included) BEFORE fn runs — OCAP + redaction alone let a
+        # bank/OTP task execute. Gate.submit is the judge; full
+        # orchestrator receipts (~450ms/task) would break worker
+        # timeouts, and ProofChain already attests the outcome.
+        try:
+            decision = self.orchestrator._gate.submit(
+                "haris_swarm",
+                {
+                    "type": "read",
+                    "tool": "swarm_task",
+                    "target": task.task_id,
+                    "text": task.description,
+                },
+            )
+            if decision.verdict != "allowed":
+                self._record_proof(task, False, f"guardian_{decision.verdict}")
+                return SwarmWorkerResult(
+                    task_id=task.task_id,
+                    description=task.description,
+                    ok=False,
+                    error=f"guardian_{decision.verdict}:"
+                    + ",".join(decision.reasons),
+                    elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                    ocap_token_id=worker_tok.token_id,
+                )
+            raw = task.fn()
+            clean, rep = redact_payload(raw)
+            self._record_proof(task, True, "completed")
+            return SwarmWorkerResult(
+                task_id=task.task_id,
+                description=task.description,
+                ok=True,
+                output=clean,
+                elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                redaction_count=rep.total,
+                ocap_token_id=worker_tok.token_id,
+            )
+        except Exception as exc:  # surfaced redacted below, never raw
                 clean_exc, _ = redact_payload(f"{type(exc).__name__}: {exc}")
                 box["exc"] = clean_exc
                 return None
@@ -92,6 +189,7 @@ class HarisSwarm:
             )
             elapsed = round((time.perf_counter() - t0) * 1000.0, 2)
             if not outcome.executed:
+                self._record_proof(task, False, f"guardian_{outcome.decision.verdict}")
                 return SwarmWorkerResult(
                     task_id=task.task_id,
                     description=task.description,
@@ -100,8 +198,10 @@ class HarisSwarm:
                     + ",".join(outcome.decision.reasons),
                     elapsed_ms=elapsed,
                     redaction_count=outcome.redaction_count,
+                    ocap_token_id=worker_tok.token_id,
                 )
             if box["exc"] is not None:
+                self._record_proof(task, False, "worker_error")
                 return SwarmWorkerResult(
                     task_id=task.task_id,
                     description=task.description,
@@ -109,7 +209,9 @@ class HarisSwarm:
                     error=box["exc"],
                     elapsed_ms=elapsed,
                     redaction_count=outcome.redaction_count,
+                    ocap_token_id=worker_tok.token_id,
                 )
+            self._record_proof(task, True, "completed")
             return SwarmWorkerResult(
                 task_id=task.task_id,
                 description=task.description,
@@ -117,9 +219,11 @@ class HarisSwarm:
                 output=outcome.output,
                 elapsed_ms=elapsed,
                 redaction_count=outcome.redaction_count,
+                ocap_token_id=worker_tok.token_id,
             )
         except Exception as exc:
             clean_err, rep = redact_payload(f"{type(exc).__name__}: {exc}")
+            self._record_proof(task, False, f"worker_error:{type(exc).__name__}")
             return SwarmWorkerResult(
                 task_id=task.task_id,
                 description=task.description,
@@ -127,21 +231,68 @@ class HarisSwarm:
                 error=clean_err,
                 elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
                 redaction_count=rep.total,
+                ocap_token_id=worker_tok.token_id,
             )
 
-    def run_parallel(self, tasks: list[SwarmTask]) -> SwarmSummary:
+    def run_parallel(self, tasks: list[SwarmTask], *, timeout_sec: float | None = None) -> SwarmSummary:
         if not tasks:
             return SwarmSummary(0, 0, 0, 0.0, 0.0, 1.0, [])
-        t0 = time.perf_counter()
-        # Key by index, not task_id: duplicate ids must not collapse results.
-        by_index: dict[int, SwarmWorkerResult] = {}
-        workers = min(self.max_workers, len(tasks))
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            futs = {pool.submit(self._run_one, t): i for i, t in enumerate(tasks)}
-            for fut in as_completed(futs):
-                by_index[futs[fut]] = fut.result()
+        if len(tasks) > self.max_tasks:
+            raise ValueError(f"too_many_swarm_tasks:{len(tasks)}>{self.max_tasks}")
+        seen_ids: set[str] = set()
+        for t in tasks:
+            if not t.task_id or t.task_id in seen_ids:
+                raise ValueError(f"duplicate_or_empty_task_id:{t.task_id!r}")
+            seen_ids.add(t.task_id)
 
-        ordered = [by_index[i] for i in range(len(tasks))]
+        eff_timeout = self.timeout_sec if timeout_sec is None else max(0.05, float(timeout_sec))
+        t0 = time.perf_counter()
+        by_id: dict[str, SwarmWorkerResult] = {}
+        workers = min(self.max_workers, len(tasks))
+
+        # Mint & monotonically attenuate per-worker OCAP Macaroon tokens
+        worker_tokens: dict[str, CapabilityToken] = {}
+        for t in tasks:
+            tok = self.capability_authority.mint(
+                holder=t.task_id,
+                allowed_tools=[t.task_id],
+                max_uses=1,
+                ttl_sec=max(5.0, eff_timeout),
+                read_only=t.read_only,
+            )
+            if t.read_only:
+                tok = tok.attenuate(Caveat("read_only", True))
+            worker_tokens[t.task_id] = tok
+
+        pool = ThreadPoolExecutor(max_workers=workers)
+        try:
+            futs = {pool.submit(self._run_one, t, worker_tokens[t.task_id]): t for t in tasks}
+            try:
+                for fut in as_completed(futs, timeout=eff_timeout):
+                    task = futs[fut]
+                    try:
+                        by_id[task.task_id] = fut.result(timeout=0.01)
+                    except Exception as exc:
+                        clean_err, rep = redact_payload(f"{type(exc).__name__}: {exc}")
+                        by_id[task.task_id] = SwarmWorkerResult(
+                            task.task_id, task.description, False, error=clean_err, redaction_count=rep.total
+                        )
+            except FuturesTimeoutError:
+                for fut, task in futs.items():
+                    if task.task_id not in by_id:
+                        fut.cancel()
+                        by_id[task.task_id] = SwarmWorkerResult(
+                            task.task_id,
+                            task.description,
+                            False,
+                            error=f"worker_timeout_after_{eff_timeout}s",
+                            elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                            ocap_token_id=worker_tokens[task.task_id].token_id,
+                        )
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+
+        ordered = [by_id[t.task_id] for t in tasks]
         wall_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         sum_ms = round(sum(r.elapsed_ms for r in ordered), 2)
         speedup = round(sum_ms / max(0.01, wall_ms), 2)

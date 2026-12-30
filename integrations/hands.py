@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Haris ONE Typed Verifiable Hands: Browser, ADB, and MCP Proxy (N8).
 
 Pure Python stdlib adapters that turn Haris ONE into a full Brain + Hand +

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Adversarial tests for Haris ONE core, mapped to COURT-DEEP-2026-12-30 P0s.
 Run: python3 -m unittest discover -s ~/workspace/haris-global/core/tests -v
 """

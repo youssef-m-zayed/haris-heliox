@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Declarative policy layer (Cedar/OPA-style), stdlib only.
 
 Neon Phase-1 suggestion, implemented as a *narrowing-only* layer:

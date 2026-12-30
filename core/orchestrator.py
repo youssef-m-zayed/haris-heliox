@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Haris ONE Unified Brain + Hand + Guardian Orchestrator (N5 + N7 + N10 — Hardened RT4).
 
 Pure Python stdlib, fail-closed, end-to-end trust-boundary runtime:
