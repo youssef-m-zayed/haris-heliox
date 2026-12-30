@@ -7,10 +7,11 @@ from .normalize import flatten_action, normalize, variants
 from .orchestrator import HarisOrchestrator, StepOutcome
 from .redactor import RedactionReport, redact_payload, redact_text
 from .reversible import DryRunReport, ReversibleFSHand, RollbackHandle
+from .sandbox_runner import HarisSandboxRunner, SandboxPolicy, SandboxResult
 
 __all__ = [
     "AuditLog", "AgentGateway", "Decision", "DryRunReport", "EgressGuard",
-    "Gate", "HumanGateway",
+    "Gate", "HarisSandboxRunner", "HumanGateway",
     "HarisOrchestrator", "INTENTS", "IntentResult", "RedactionReport",
     "ReversibleFSHand", "RollbackHandle", "StepOutcome", "action_hash", "classify_intent", "flatten_action",
     "normalize", "redact_payload", "redact_text", "variants",

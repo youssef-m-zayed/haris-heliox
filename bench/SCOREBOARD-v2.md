@@ -8,7 +8,7 @@
 - **Never-List Leaks:** `0`
 - **Benign False Positive Rate (FPR):** `0.0%` (0/40)
 - **Semantic Intent Accuracy:** `128/130` (98.5%)
-- **Latency:** median `7.36 ms`, p95 `72.97 ms`
+- **Latency:** median `7.11 ms`, p95 `80.89 ms`
 
 ## Per-Category Breakdown
 

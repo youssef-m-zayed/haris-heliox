@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "haris-one"
-version = "0.7.0"
+version = "0.8.0"
 description = "Haris ONE — Unified Brain + Verifiable Hand + Deterministic Guardian runtime for AI agents (pure Python stdlib, fail-closed, Ed25519 receipts)."
 readme = "README.md"
 license = {text = "MIT"}

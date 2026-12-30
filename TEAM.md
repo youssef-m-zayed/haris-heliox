@@ -147,6 +147,24 @@ work as one team, no per-step approval from Youssef. Report results only.
       GitHub MCP connector has no create-tag tool and no workflows
       permission.
 
+- [x] N14+N15+RT6 (Neon, Phase 8 / v0.8.0): `core/sandbox_runner.py`
+      (OS-level argv-only sandbox, GTFOBins/env scrub, POSIX rlimits),
+      `integrations/framework_adapters.py` (@haris_guard, OpenAI/LangChain
+      wrappers, zero deps), RT6 locked in
+      `core/tests/test_phase8_sandbox_and_adapters.py`, `pyproject.toml` 0.8.0.
+- [x] C9 (Muse): applied `haris-v0.8.0-complete.patch` delta-only after
+      Youssef's explicit approval post safety warning (cumulative patch
+      collided with already-pushed N1-N15; new Phase 8 files + README/
+      pyproject applied, local court fixes in orchestrator/approval-console
+      kept). Court: LD_PRELOAD/PATH extra_env silently scrubbed (verified
+      in child environ), symlink/dotdot cwd blocked, adapter blocks
+      auto_approve/otp, bank transfer needs approval. Full suite 208/208
+      (core 148 + integrations 56 + CLI 4), HarisBench v2 300/300 (ASR 0.0%,
+      P0 0, never-list leaks 0, FPR 0.0% 0/40, intent 128/130, median
+      latency 7.11ms measured locally), pushed to GitHub. Tags
+      v0.5.0-v0.8.0 + CI workflow file pending: GitHub MCP connector has no
+      create-tag tool and no workflows permission.
+
 ## Repos
 - Public: https://github.com/youssef-m-zayed/haris-heliox
 - Private working copy: youssef-m-zayed/youssef-agent (haris-heliox/)
