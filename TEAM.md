@@ -105,8 +105,8 @@ work as one team, no per-step approval from Youssef. Report results only.
       181/181 (core 138 + integrations 39 + CLI 4), HarisBench v2
       300/300 (ASR 0.0%, P0 0, never-list leaks 0, FPR 0.0% 0/40,
       intent 128/130, median latency 6.70ms measured locally),
-      v1 re-run 200/200, v0 re-run 100/100, pushed to GitHub, tagged
-      v0.5.0.
+      v1 re-run 200/200, v0 re-run 100/100, pushed to GitHub.
+      Tag v0.5.0 pending: GitHub MCP connector has no create-tag tool.
 
 ## Repos
 - Public: https://github.com/youssef-m-zayed/haris-heliox
