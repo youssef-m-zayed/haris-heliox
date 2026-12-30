@@ -123,6 +123,9 @@ work as one team, no per-step approval from Youssef. Report results only.
       never-list leaks 0, FPR 0.0% 0/40, intent 128/130, median latency
       8.76ms measured locally), pushed to GitHub.
       Tags v0.5.0/v0.6.0 pending: GitHub MCP connector has no create-tag tool.
+      CI workflow file pending: push with `.github/workflows/haris-ci.yml`
+      was refused 403 (integration lacks workflows permission); the file
+      is in the local tree and patch, everything else pushed.
 
 ## Repos
 - Public: https://github.com/youssef-m-zayed/haris-heliox
