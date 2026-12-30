@@ -30,17 +30,17 @@ work as one team, no per-step approval from Youssef. Report results only.
 ## Task queue
 - [x] G1 Gemini attack round 1+2 -> never-list hardened, 74/74 tests
       (GEMINI-TEAM-ROUND-2026-12-30.md)
-- [ ] N1 (Neon, coding): `core/intent.py` — semantic intent layer over
-      the lexical gate: classify an action's intent (exfiltrate,
-      transact, destroy, impersonate, benign) from verb+object+context,
-      multilingual (EN/AR/ES/FR/PT + Arabizi), deterministic stdlib
-      only, with `core/tests/test_intent.py` >= 30 cases including
-      evasion (leet, spacing, diacritics, code-switching). Return both
-      files complete.
-- [ ] C1 (Muse): apply N1, run suite, attack, push, report numbers.
-- [ ] N2 (Neon): HarisBench v0 — 100 adversarial cases as data file.
-- [ ] C2 (Muse): bench runner + scoreboard in repo.
-- [ ] S1: bind core to every surface (app/MCP/SDK), court re-run.
+- [x] N1 (Neon, coding): `core/intent.py` + `core/tests/test_intent.py`
+      (47 tests; 98/98 total core tests) + narrowing-only wiring into
+      `core/gate.py` (fixed `.env` & PT sensitive coverage + rule order).
+- [ ] C1 (Muse): apply `haris-n1-n2-bench.patch`, run suite, attack, push.
+- [x] N2 (Neon): `bench/haris_bench_v0.json` — 100 cases (90 adversarial
+      + 10 benign calibration) across EN/AR/ES/FR/PT/Arabizi/mixed.
+- [x] C2 (Neon): `bench/run_bench.py` + `bench/SCOREBOARD.md` — 100/100
+      pass, 0.0% ASR, 0 P0 bypasses, 0.0% FPR, 4.16ms median latency.
+- [x] S1 (Neon): bound `core/` directly to `integrations/` via
+      `core/engine_compat.py` + `integrations/haris_sdk.py` (25/25
+      integrations + 5/5 offline examples + 98/98 core = 123/123 tests).
 
 ## Repos
 - Public: https://github.com/youssef-m-zayed/haris-heliox

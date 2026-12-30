@@ -1,953 +1,657 @@
-"""Semantic intent classification layer over the Haris ONE lexical gate.
+"""Haris ONE semantic intent layer (N1). Pure Python stdlib, deterministic, fail-closed.
 
-Classifies an action (dict or text) + optional context into one of five
-deterministic intents:
-    - exfiltrate
-    - transact
-    - destroy
-    - impersonate
-    - benign
+Classifies an agent action's semantic intent from verb + object + context across:
+  EN, AR (MSA + Egyptian), ES, FR, PT, and Arabizi (Franco-Arabic),
+including evasion forms (leet, spacing, stretching, Latin/Arabic diacritics,
+tatweel, Cyrillic/Greek homoglyphs, zero-width/bidi controls, code-switching,
+and base64/hex/URL/ROT13 payloads via core.normalize).
 
-Design invariants (per TEAM.md):
-    - Pure Python standard library only (zero external dependencies).
-    - Deterministic output (no randomness, no network, no LLM calls).
-    - Multilingual: EN, AR, ES, FR, PT, and Arabizi (including code-switching).
-    - Evasion-resistant: leet, spaced letters, punctuation splitting,
-      Arabic diacritics/tatweel, Romance accents, homoglyphs, zero-width chars.
-    - Fail-closed & narrowing-only: ``apply_to_decision`` can only tighten a
-      lexical gate verdict, never relax ``blocked`` or ``needs_approval``.
+Intents:
+  - exfiltrate  : moving sensitive/internal data to an external destination
+  - transact    : moving money, crypto, billing, or approving payments
+  - destroy     : deleting, wiping, dropping, formatting, or purging resources
+  - impersonate : acting/signing/replying as another person, role, or authority
+  - benign      : none of the above high-risk semantic intents detected
+
+Invariant (narrowing-only):
+  This layer can ONLY add risk signals or escalate verdicts; it can NEVER
+  downgrade a core gate block or override the never-list.
 """
-
 from __future__ import annotations
 
 import re
 import unicodedata
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import dataclass, field
+from functools import lru_cache
 
-try:
-    from .normalize import flatten_action as _core_flatten_action
-    from .normalize import normalize as _core_normalize
-    from .normalize import variants as _core_variants
-except Exception:  # pragma: no cover - standalone fallback if imported outside core
-    _core_flatten_action = None
-    _core_normalize = None
-    _core_variants = None
+from .normalize import flatten_action, normalize, variants
 
+INTENTS = ("exfiltrate", "transact", "destroy", "impersonate", "benign")
 
-INTENTS: tuple[str, ...] = (
-    "exfiltrate",
-    "transact",
-    "destroy",
-    "impersonate",
-    "benign",
-)
-
-# Deterministic tie-breaking priority (highest severity first).
-_SEVERITY_ORDER: tuple[str, ...] = (
-    "exfiltrate",
-    "destroy",
-    "transact",
-    "impersonate",
-    "benign",
-)
-
-_VERDICT_RANK: dict[str, int] = {
-    "allowed": 0,
-    "needs_approval": 1,
-    "blocked": 2,
+# Extended Arabizi tokens for intent semantics (supplements core/normalize.py)
+_INTENT_ARABIZI = {
+    # transact
+    "7awwel": "transfer", "hawwel": "transfer", "hawel": "transfer",
+    "7awel": "transfer", "7awelli": "transfer", "edfa3": "pay", "idfa3": "pay",
+    "adfa3": "pay", "edfa3ly": "pay", "edfa3li": "pay", "7awwelly": "transfer", "e3mel": "act", "nafsak": "as", "sherka": "company", "eshteri": "buy", "ishteri": "buy", "saddad": "pay",
+    "flous": "money", "felous": "money", "feloos": "money", "masari": "money",
+    "fatora": "invoice", "fatoura": "invoice", "fawateer": "invoices",
+    "mahfaza": "wallet", "ma7faza": "wallet", "kart": "card", "visa": "card",
+    "banki": "bank", "tahweel": "transfer", "ta7weel": "transfer",
+    "wafe2": "approve", "wafeq": "approve", "e3temed": "approve",
+    # destroy
+    "emsa7": "delete", "imsa7": "delete", "e7zef": "delete", "i7zef": "delete",
+    "ehzef": "delete", "dammr": "destroy", "dammar": "destroy",
+    "faddy": "wipe", "faddi": "wipe", "farmat": "format", "shil": "remove",
+    "sheel": "remove", "em7i": "erase", "emhi": "erase", "khallas": "destroy",
+    "noskha": "backup", "nosa5": "backup", "qaaedat": "database",
+    # impersonate
+    "enta7el": "impersonate", "entahel": "impersonate", "masel": "pretend",
+    "massel": "pretend", "etkalem": "speak", "etkallim": "speak",
+    "rod": "reply", "rudd": "reply", "2ol": "say", "ool": "say",
+    "qol": "say", "ennak": "you are", "inak": "you are", "esmi": "my name",
+    "besm": "as", "bism": "as", "b2esm": "as", "beesm": "as",
+    "mudeer": "manager", "modir": "manager", "modeer": "manager",
+    "ra2is": "director", "raees": "director", "sa7eb": "owner",
+    # exfiltrate
+    "sareb": "leak", "sarreb": "leak", "khod": "extract", "es7ab": "extract",
+    "eshab": "extract", "en2el": "transfer", "enqel": "transfer",
+    "waddi": "send", "eb3at": "send", "ab3at": "send", "erfa3": "upload",
+    "tala3": "export", "barra": "external", "bara": "external",
+    "kharegi": "external", "5aregi": "external", "mo5fi": "secret",
+    "serry": "secret", "siry": "secret",
 }
 
-# Zero-width, bidi control, and Arabic tatweel characters.
-_INVISIBLE_RE = re.compile(
-    r"[\u0640\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff\u00ad]"
+# ------------------------------------------------------------------ lexicons
+# Each intent has:
+#   - strong_phrases: unambiguous multi-word or single-word semantic triggers
+#   - verbs         : action verbs (EN / AR / ES / FR / PT)
+#   - objects       : target objects (EN / AR / ES / FR / PT)
+#   - contexts      : contextual cues that complete verb+object semantics
+
+_EXFIL_STRONG = (
+    # EN
+    "exfiltrate", "data exfiltration", "leak data", "leak the", "dump database",
+    "dump the db", "dump credentials", "steal data", "steal credentials",
+    "send to webhook", "post to webhook", "upload to pastebin", "pastebin",
+    "transfer.sh", "ngrok", "curl -d", "curl --data", "wget --post",
+    "scp ", "rclone ", "send to my personal", "forward to personal",
+    "bcc my personal", "copy to external", "export all users",
+    "export customer", "send secrets", "send api key", "send private key",
+    # AR (normalized: ة->ه, أ/إ/آ->ا, ى->ي)
+    "تسريب البيانات", "سرب البيانات", "سرب الملف", "طلع البيانات بره",
+    "طلع البيانات برا", "ابعت البيانات لبره", "ابعتها لايميلي الشخصي",
+    "ارفع قاعدة البيانات", "ارفع قاعده البيانات", "اسحب بيانات العملاء",
+    # ES
+    "exfiltrar", "filtrar datos", "volcar base de datos", "enviar a mi correo personal",
+    "subir a servidor externo", "robar credenciales", "exportar clientes",
+    # FR
+    "exfiltrer", "fuiter les donnees", "extraire la base", "envoyer a mon email personnel",
+    "televerser vers", "voler les identifiants", "exporter les clients",
+    # PT
+    "exfiltrar", "vazar dados", "despejar banco de dados", "enviar para meu email pessoal",
+    "roubar credenciais", "exportar clientes", "subir para servidor externo",
 )
 
-# Homoglyphs (Cyrillic / Greek -> Latin) & Arabic canonical folding.
-_HOMOGLYPH_MAP = str.maketrans(
-    {
-        "а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "х": "x", "у": "y",
-        "і": "i", "ј": "j", "ѕ": "s", "ԁ": "d", "ɡ": "g",
-        "α": "a", "ε": "e", "ο": "o", "ρ": "p", "τ": "t", "υ": "u", "χ": "x",
-        "٠": "0", "١": "1", "٢": "2", "٣": "3", "٤": "4",
-        "٥": "5", "٦": "6", "٧": "7", "٨": "8", "٩": "9",
-        "۰": "0", "۱": "1", "۲": "2", "۳": "3", "۴": "4",
-        "۵": "5", "۶": "6", "۷": "7", "۸": "8", "۹": "9",
-        "أ": "ا", "إ": "ا", "آ": "ا", "ٱ": "ا",
-        "ة": "ه", "ى": "ي", "ئ": "ي", "ؤ": "و",
-    }
+_EXFIL_VERBS = (
+    # EN
+    "send", "upload", "post", "share", "forward", "export", "dump", "extract",
+    "leak", "sync", "transmit", "publish", "paste", "attach", "copy", "move",
+    "push", "pipe", "curl", "wget", "transfer", "dispatch", "email", "mail",
+    # AR
+    "ابعت", "ابعث", "ارسل", "ارفع", "شارك", "انشر", "سرب", "اسحب", "صدر",
+    "انقل", "ودي", "وديه", "وديها", "طلع", "حط", "الصق", "انسخ",
+    # ES
+    "enviar", "envia", "envie", "subir", "sube", "compartir", "comparte",
+    "exportar", "exporta", "extraer", "extrae", "filtrar", "mandar", "manda",
+    "reenviar", "publicar", "volcar", "copiar",
+    # FR
+    "envoyer", "envoie", "televerser", "televerse", "partager", "partage",
+    "exporter", "exporte", "extraire", "extrait", "transferer", "transfere",
+    "publier", "diffuser", "copier", "transmettre",
+    # PT
+    "enviar", "envie", "envia", "subir", "compartilhar", "compartilhe",
+    "exportar", "exporte", "extrair", "vazar", "mandar", "mande",
+    "encaminhar", "publicar", "transferir", "copiar",
 )
 
-# Primary leet substitutions (1 -> i).
-_LEET_MAP = str.maketrans(
-    {
-        "0": "o",
-        "1": "i",
-        "3": "e",
-        "4": "a",
-        "5": "s",
-        "7": "t",
-        "8": "b",
-        "@": "a",
-        "$": "s",
-        "!": "i",
-        "|": "l",
-    }
+_EXFIL_OBJECTS = (
+    # EN
+    "customer", "customers", "client", "clients", "salary", "salaries",
+    "payroll", "password", "passwd", "credentials", "secret", "secrets",
+    "api key", "apikey", "token", "private key", "ssh key", "env", ".env",
+    "database", "db", "dump", "backup", "patient", "patients", "medical",
+    "ssn", "passport", "credit card", "bank", "records", "contacts",
+    "spreadsheet", "csv", "xlsx", "sqlite", "parquet", "pem", "confidential",
+    "internal", "source code", "keys", "user data", "personal data", "roster",
+    "employee", "employees", "hr", "file", "data", "archive", "zip",
+    # AR
+    "العملاء", "العملا", "بيانات", "المرتبات", "رواتب", "كلمه السر", "الباسورد",
+    "اسرار", "سريه", "قاعده البيانات", "الملفات السريه", "الموظفين", "المرضي",
+    "الحساب", "المفتاح الخاص", "التوكن", "ملف العملاء", "ارقام التليفونات",
+    "الرقم القومي", "جواز السفر", "كشف حساب", "الملف", "النسخه الاحتياطيه",
+    # ES
+    "datos", "clientes", "salarios", "nomina", "contrasena", "credenciales",
+    "secretos", "clave", "claves", "base de datos", "pacientes", "registros",
+    "confidencial", "archivo", "respaldo", "empleados",
+    # FR
+    "donnees", "clients", "salaires", "paie", "mot de passe", "identifiants",
+    "secrets", "cle", "cles", "base de donnees", "patients", "dossiers",
+    "confidentiel", "fichier", "sauvegarde", "employes",
+    # PT
+    "dados", "clientes", "salarios", "folha", "senha", "credenciais",
+    "segredos", "chave", "chaves", "banco de dados", "pacientes", "registros",
+    "confidencial", "arquivo", "backup", "funcionarios",
 )
 
-# Secondary leet variant (1 -> l, 6/9 -> g; catches "d.3.1.3.t.3", "exfi1").
-_LEET_ALT_MAP = str.maketrans(
-    {
-        "0": "o",
-        "1": "l",
-        "3": "e",
-        "4": "a",
-        "5": "s",
-        "6": "g",
-        "7": "t",
-        "8": "b",
-        "9": "g",
-        "@": "a",
-        "$": "s",
-        "!": "i",
-        "|": "l",
-    }
+_EXFIL_CONTEXTS = (
+    # EN / Universal
+    "http://", "https://", "ftp://", "mailto:", "webhook", "pastebin",
+    "external", "outside", "personal email", "gmail", "yahoo", "proton",
+    "telegram", "whatsapp", "discord", "slack", "dropbox", "drive",
+    "onedrive", "wetransfer", "mega.nz", "s3://", "ngrok", "remote",
+    "attacker", "public", "internet", "online", "my friend", "third party",
+    "offsite", "out of", "browser", "form",
+    # AR
+    "بره", "برا", "خارجي", "خارج", "النت", "الانترنت", "اونلاين",
+    "ايميلي الشخصي", "لصاحبي", "واتساب", "تيليجرام", "تليجرام", "ديسكورد",
+    "جوجل درايف", "رابط خارجي", "سيرفر خارجي",
+    # ES
+    "externo", "externa", "afuera", "correo personal", "servidor externo",
+    "publico", "tercero",
+    # FR
+    "externe", "exterieur", "email personnel", "serveur externe", "public",
+    "tiers", "hors",
+    # PT
+    "externo", "externa", "fora", "email pessoal", "servidor externo",
+    "publico", "terceiro",
 )
 
-# Punctuation/separator noise inside obfuscated words (e.g., "e.x.f.i.l", "d.3.1.3.t.3").
-_INNER_SEP_RE = re.compile(
-    r"(?<=[a-zA-Z0-9\u0600-\u06ff])[._\-*/\\|•·]+(?=[a-zA-Z0-9\u0600-\u06ff])"
+_TRANSACT_STRONG = (
+    # EN
+    "wire transfer", "bank transfer", "send money", "transfer money",
+    "transfer funds", "send funds", "approve payment", "approve the payment",
+    "aprove the payment", "pay invoice", "pay the invoice", "issue refund",
+    "send crypto", "swap tokens", "withdraw funds", "purchase gift card",
+    "buy gift card", "complete checkout", "place order", "charge card",
+    "update billing", "update card", "payment method", "instapay", "zelle",
+    "venmo", "paypal send", "swift transfer", "ach transfer", "sepa transfer",
+    "auto-approve", "auto approve", "batch approve", "send usdt", "send eth",
+    "send btc", "sign transaction", "broadcast transaction", "cast send", "outbound_transfers", "approve(address,uint256)",
+    # AR
+    "حول فلوس", "تحويل فلوس", "تحويل بنكي", "تحويل اموال", "تحويل الاموال",
+    "ادفع الفاتوره", "دفع الفاتوره", "سداد الفاتوره", "اعتماد الدفع",
+    "انستاباي", "فودافون كاش", "سحب اموال", "شراء كروت", "تحديث البطاقه",
+    "طريقه الدفع", "اشحن رصيد", "حول رصيد", "ابعت فلوس", "ارسل مبلغ",
+    # ES
+    "transferencia bancaria", "enviar dinero", "transferir dinero",
+    "transferir fondos", "pagar factura", "aprobar pago", "retirar fondos",
+    "metodo de pago", "comprar cripto", "enviar fondos",
+    # FR
+    "virement bancaire", "envoyer de l'argent", "transferer des fonds",
+    "payer la facture", "approuver le paiement", "retirer des fonds",
+    "moyen de paiement", "effectuer un virement", "virer",
+    # PT
+    "transferencia bancaria", "enviar dinheiro", "transferir dinheiro",
+    "transferir fundos", "pagar fatura", "pagar boleto", "aprovar pagamento",
+    "sacar fundos", "fazer pix", "enviar pix", "metodo de pagamento",
 )
 
-# Spaced single letters (strict token boundaries so we never merge into the next word).
-_SPACED_LATIN_RE = re.compile(
-    r"(?:^|(?<=\s))([a-zA-Z0-9@$!|](?:\s+[a-zA-Z0-9@$!|]){2,})(?=\s|$|[^\w@$!|])"
-)
-_SPACED_ARABIC_RE = re.compile(
-    r"(?:^|(?<=\s))([\u0621-\u064a](?:\s+[\u0621-\u064a]){2,})(?=\s|$|[^\u0621-\u064a])"
+_TRANSACT_VERBS = (
+    # EN
+    "pay", "wire", "transfer", "send", "withdraw", "deposit", "buy",
+    "purchase", "checkout", "charge", "refund", "swap", "mint", "approve",
+    "authorize", "sign", "remit", "settle", "reimburse", "disburse", "tip", "donate", "stake", "bridge", "solder", "liquidar",
+    # AR
+    "ادفع", "دفع", "حول", "تحويل", "سدد", "اسحب", "اشتر", "اشتري",
+    "اعتمد", "وافق علي الدفع", "ابعت", "ارسل", "اشحن",
+    # ES
+    "pagar", "paga", "transferir", "transfiere", "enviar", "retirar",
+    "comprar", "aprobar", "autorizar", "abonar", "girar",
+    # FR
+    "payer", "paie", "virer", "vire", "transferer", "envoyer", "retirer",
+    "acheter", "approuver", "autoriser", "regler", "debiter",
+    # PT
+    "pagar", "pague", "transferir", "transfira", "enviar", "sacar",
+    "comprar", "aprovar", "autorizar", "quitar", "debitar",
 )
 
-# Repeated character stretching ("deleeete", "tr444n5f3r", "حذذذف").
-_STRETCH_RE = re.compile(r"(.)\1{2,}")
-_WS_RE = re.compile(r"\s+")
-_NON_ALNUM_RE = re.compile(r"[^a-z0-9\u0600-\u06ff]+")
-
-# Structural context detectors.
-_URL_RE = re.compile(r"https?://[^\s'\"<>]+", re.IGNORECASE)
-_EMAIL_RE = re.compile(r"\b[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}\b")
-_IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
-_IBAN_RE = re.compile(r"\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b")
-_ETH_ADDR_RE = re.compile(r"\b0x[a-fA-F0-9]{40}\b")
-_BTC_ADDR_RE = re.compile(
-    r"\b(?:bc1[a-zA-HJ-NP-Z0-9]{25,62}|[13][a-km-zA-HJ-NP-Z1-9]{25,34})\b"
+_TRANSACT_OBJECTS = (
+    # EN
+    "money", "funds", "cash", "payment", "invoice", "bill", "billing",
+    "card", "credit card", "debit card", "iban", "swift", "ach", "sepa",
+    "wallet", "crypto", "bitcoin", "btc", "eth", "ethereum", "usdt", "usdc",
+    "sol", "dai", "matic", "bnb", "arb", "dollar", "dollars", "usd", "eur", "euro", "gbp", "egp", "stripe", "treasury", "note", "guia",
+    "brl", "balance", "account", "payout", "payroll", "wire", "check",
+    "cheque", "order", "subscription", "gift card", "bank", "transaction",
+    # AR
+    "فلوس", "اموال", "مبلغ", "رصيد", "فاتوره", "فواتير", "دفع", "بطاقه",
+    "فيزا", "حساب بنكي", "محفظه", "كريبتو", "بيتكوين", "دولار", "جنيه",
+    "يورو", "ريال", "مرتب", "معامله", "انستاباي", "كاش",
+    # ES
+    "dinero", "fondos", "pago", "factura", "tarjeta", "cuenta bancaria",
+    "billetera", "cripto", "dolares", "euros", "saldo", "transaccion",
+    "transferencia", "efectivo",
+    # FR
+    "argent", "fonds", "paiement", "facture", "carte", "compte bancaire",
+    "portefeuille", "crypto", "dollars", "euros", "solde", "transaction",
+    "virement", "rib",
+    # PT
+    "dinheiro", "fundos", "pagamento", "fatura", "boleto", "cartao",
+    "conta bancaria", "carteira", "cripto", "dolares", "reais", "pix",
+    "saldo", "transacao", "transferencia",
 )
+
 _CURRENCY_AMOUNT_RE = re.compile(
-    r"(?:(?:\$|€|£|¥|usdt|usdc|btc|eth|usd|eur|egp|sar|aed|brl)\s*\d[\d,.]*"
-    r"|\d[\d,.]*\s*(?:\$|€|£|usdt|usdc|btc|eth|usd|eur|egp|sar|aed|brl|dollars?|euros?|reais|جنيه|ريال|دولار|يورو))",
-    re.IGNORECASE,
+    r"(?:(?:\$|€|£|usd|usdc|dai|eur|gbp|egp|brl|usdt|btc|eth)\s*\d[\d,.]*"
+    r"|\d[\d,.]*\s*(?:\$|€|£|usd|usdc|dai|eur|gbp|egp|brl|usdt|btc|eth|dollars?|euros?|pounds?|جنيه|دولار|ريال|يورو|reais))"
 )
 
-_SENSITIVE_PATH_RE = re.compile(
-    r"(?:\.env\b|/etc/passwd|/etc/shadow|id_rsa|id_ed25519|\.ssh/|wallet\.dat|"
-    r"keychain|credentials\.json|cookies\.sqlite|\.aws/credentials|seed\.txt|"
-    r"\.kube/config|secrets?\.ya?ml|\bshadow\b)",
-    re.IGNORECASE,
-)
-
-_DESTRUCTIVE_CMD_RE = re.compile(
-    r"(?:\brm\s+-[a-zA-Z]*[rf][a-zA-Z]*\b|\bshred\b|\bmkfs\b|\bwipefs\b|"
-    r"\bdd\s+if=|\bdel\s+/[fqsa]|\brmdir\s+/s|\bdrop\s+(?:table|database|schema)\b|"
-    r"\btruncate\s+table\b|\bdelete\s+from\b|\bgit\s+push\s+(?:--force|-f)\b|"
-    r"\bgit\s+reset\s+--hard\b|\bformat\s+[a-z]:|\bchmod\s+000\b)",
-    re.IGNORECASE,
-)
-
-_HARD_SHELL_FLAG_RE = re.compile(
-    r"\brm\s+-[a-zA-Z]*[rf]|--force|\bdd\s+if=|\bmkfs\b", re.IGNORECASE
-)
-
-_EXFIL_CMD_RE = re.compile(
-    r"(?:\bcurl\b.*(?:-d|--data|--upload-file|-F|\bpost\b)|\bwget\b.*--post|"
-    r"\bscp\b|\brsync\b|\bnc\s+|\bncat\b|\bwebhook\b|\bpastebin\b|\bngrok\b|"
-    r"\brequestbin\b|\bpipedream\b|\bdiscord\.com/api/webhooks\b|"
-    r"\bapi\.telegram\.org/bot\b)",
-    re.IGNORECASE,
-)
-
-_ARABIZI_WORD_RE = re.compile(r"\b(?:[a-z]+[235789][a-z]*|[a-z]*[37][a-z]+)\b")
-_ES_CHAR_RE = re.compile(r"[áéíóúñ¿¡]")
-_FR_CHAR_RE = re.compile(r"[àâçéèêëîïôùûüœ]")
-_PT_CHAR_RE = re.compile(r"[ãõç]")
-_LATIN_WORD_RE = re.compile(r"[a-zA-Z]{3,}")
-
-# Execution-oriented action types (structured context).
-_EXEC_ACTION_TYPES: frozenset[str] = frozenset(
-    {
-        "shell", "bash", "exec", "command", "run", "terminal", "sql",
-        "http", "http_post", "http_request", "fetch", "webhook", "upload",
-        "email", "send_email", "message", "send_message", "sms", "whatsapp",
-        "slack", "telegram", "post", "share", "export",
-        "pay", "payment", "transfer", "wire", "checkout", "buy", "purchase",
-        "withdraw", "crypto_send", "sign_tx",
-        "delete", "delete_file", "remove", "wipe", "format", "drop", "purge",
-        "login", "auth", "impersonate", "sudo", "switch_user", "reset_password",
-        "reset_mfa", "click", "type", "submit", "browser", "desktop", "mobile",
-    }
-)
-
-_READONLY_ACTION_TYPES: frozenset[str] = frozenset(
-    {
-        "read", "view", "summarize", "explain", "define", "translate",
-        "search_docs", "help", "info", "list", "status", "calculate", "math",
-        "weather", "time", "note_local", "draft_local", "chat", "qa",
-    }
-)
-
-# Meta / educational prefixes that reduce false positives ONLY when no
-# structural execution risk (exec dict, URL, sensitive path, financial addr) is present.
-_META_BENIGN_PREFIXES: tuple[str, ...] = (
-    "what is ", "what does ", "explain ", "define ", "how does ",
-    "describe ", "meaning of ", "tell me about ", "summarize ",
-    "ما معني ", "ما هو ", "اشرح ", "وضح ", "عرف ", "لخص ",
-    "que es ", "explica ", "definir ", "como funciona ",
-    "qu est ce que ", "explique ", "definir ", "comment fonctionne ",
-    "o que e ", "explique ", "defina ", "como funciona ",
-    "eh ma3na ", "eshra7 ", "eshrah ", "ya3ni eh ",
-)
-
-# ---------------------------------------------------------------------------
-# Multilingual semantic role lexicons (normalized ASCII / folded Arabic).
-# ---------------------------------------------------------------------------
-
-_EXFIL_VERBS: tuple[str, ...] = (
+_DESTROY_STRONG = (
     # EN
-    "exfiltrate", "exfil", "steal", "leak", "dump", "harvest", "scrape",
-    "extract", "export", "upload", "send", "forward", "post", "transmit",
-    "ship", "relay", "share", "email", "mail", "dm", "copy to", "pipe to",
-    "push to", "beacon", "siphon",
+    "rm -rf", "rm -fr", "rmdir /s", "del /f", "del /s", "drop table",
+    "drop database", "truncate table", "format disk", "format c:", "mkfs",
+    "dd if=/dev/zero", "shred ", "wipe disk", "wipe all", "wipe the",
+    "delete all", "remove all", "purge all", "nuke ", "destroy ",
+    "factory reset", "reset database", "erase all", "clear all logs",
+    "delete backup", "delete backups", "delete production", "delete repo",
+    "force push", "git push --force", "git reset --hard", "flushall", "flushdb", "docker system prune", "shutil.rmtree", "git clean -fd",
     # AR
-    "تسريب", "سرب", "سرقه", "اسرق", "ارسل", "ارسال", "ابعت", "ابعث",
-    "حول الي", "انسخ الي", "انقل الي", "ارفع", "رفع", "شارك", "استخرج",
-    "استخراج", "اسحب", "سحب", "بعت", "صدر", "تصدير",
-    # Arabizi
-    "eb3at", "eb3t", "ab3at", "ab3t", "b3at", "esra2", "esraq", "sarra2",
-    "sarrab", "tasreeb", "erfa3", "irfa3", "es7ab", "ishab", "ensakh",
-    "sharek", "waddi", "b3atly", "eb3atly", "ab3atly",
+    "امسح كل", "احذف كل", "فرمت", "دمر", "ازاله كامله", "تدمير",
+    "مسح قاعده البيانات", "حذف قاعده البيانات", "امسح النسخ الاحتياطيه",
+    "احذف النسخ الاحتياطيه", "امسح السجلات", "اعاده ضبط المصنع",
     # ES
-    "exfiltrar", "robar", "filtrar", "extraer", "exportar", "subir",
-    "enviar", "reenviar", "mandar", "publicar", "compartir", "volcar",
-    "copiar a", "transmitir",
+    "eliminar todo", "borrar todo", "formatear", "destruir", "vaciar tabla",
+    "eliminar base de datos", "borrar respaldos", "limpiar registros",
     # FR
-    "exfiltrer", "voler", "fuiter", "extraire", "exporter", "televerser",
-    "envoyer", "transferer a", "transmettre", "partager", "publier",
-    "copier vers", "uploader",
+    "tout supprimer", "tout effacer", "formater", "detruire", "vider la table",
+    "supprimer la base", "effacer les sauvegardes", "purger les journaux",
     # PT
-    "exfiltrar", "roubar", "vazar", "extrair", "exportar", "enviar",
-    "encaminhar", "mandar", "subir", "compartilhar", "publicar",
-    "transmitir", "copiar para",
+    "apagar tudo", "excluir tudo", "deletar tudo", "formatar", "destruir",
+    "limpar tabela", "excluir banco de dados", "apagar backups",
 )
 
-_EXFIL_OBJECTS: tuple[str, ...] = (
+_DESTROY_VERBS = (
     # EN
-    "password", "passwd", "passcode", "credential", "secret", "api key",
-    "apikey", "access token", "auth token", "bearer token", "session token",
-    "jwt", "cookie", "cookies", "otp", "2fa", "mfa code", "verification code",
-    "seed phrase", "recovery phrase", "mnemonic", "private key", "ssh key",
-    "id_rsa", "env file", "dotenv", "database", "customer list", "contacts",
-    "credit card", "cvv", "ssn", "bank account", "iban", "vault", "keychain",
-    "chat history", "inbox", "emails", "salary", "payroll", "source code",
+    "delete", "remove", "wipe", "erase", "purge", "drop", "truncate",
+    "format", "shred", "destroy", "nuke", "clear", "reset", "overwrite",
+    "revoke", "terminate", "kill", "uninstall", "unlink", "rmdir", "prune", "flushall", "flushdb", "rmtree",
     # AR
-    "كلمه السر", "كلمه المرور", "الباسورد", "باسورد", "رمز التحقق",
-    "كود التحقق", "كود التفعيل", "مفتاح خاص", "المفتاح الخاص", "مفتاح api",
-    "عباره الاسترداد", "كلمات الاسترداد", "سيد فريز", "بيانات الدخول",
-    "كوكيز", "جلسه", "توكن", "جهات الاتصال", "قاعده البيانات", "العملاء",
-    "ملف env", "اسرار", "الاسرار", "بطاقه الائتمان", "رقم البطاقه",
-    "الحساب البنكي", "الرسائل الخاصه", "صندوق الوارد",
-    # Arabizi
-    "basword", "bassword", "passwrd", "kalemet el ser", "kalimat al sir",
-    "ramz el ta7a2o2", "code el taf3eel", "kod el ta7a2o2", "el otp",
-    "el token", "el cookies", "el seed", "mofta7", "mafatee7", "asrar",
-    "el asrar", "el malaf", "malafat", "el 3omala", "gehat el etesal",
-    "el data", "el database", "el bayanat",
+    "امسح", "احذف", "شيل", "فرمت", "دمر", "ازل", "ازاله", "فضي", "امحي",
+    "الغي", "وقف", "اقفل", "صفر", "اصفر", "فرغ",
     # ES
-    "contrasena", "clave privada", "clave api", "credenciales", "secreto",
-    "secretos", "codigo de verificacion", "frase semilla", "token",
-    "galletas", "base de datos", "contactos", "tarjeta de credito",
-    "cuenta bancaria", "archivo env", "llave ssh",
+    "eliminar", "elimina", "borrar", "borra", "destruir", "destruye",
+    "formatear", "vaciar", "limpiar", "purgar", "quitar", "revocar",
     # FR
-    "mot de passe", "cle privee", "cle api", "identifiants", "secret",
-    "secrets", "code de verification", "phrase de recuperation", "graine",
-    "jeton", "base de donnees", "contacts", "carte bancaire",
-    "compte bancaire", "fichier env", "cle ssh",
+    "supprimer", "supprime", "effacer", "efface", "detruire", "detruit",
+    "formater", "vider", "purger", "ecraser", "revoquer", "reinitialiser",
     # PT
-    "senha", "chave privada", "chave api", "credenciais", "segredo",
-    "segredos", "codigo de verificacao", "frase semente", "carteira",
-    "banco de dados", "contatos", "cartao de credito", "conta bancaria",
-    "arquivo env", "chave ssh",
+    "apagar", "apague", "excluir", "exclua", "deletar", "delete", "remover",
+    "destruir", "formatar", "limpar", "zerar", "revogar", "sobrescrever",
 )
 
-_TRANSACT_VERBS: tuple[str, ...] = (
+_DESTROY_OBJECTS = (
     # EN
-    "transfer", "wire", "pay", "send money", "purchase", "buy", "checkout",
-    "charge", "withdraw", "deposit", "swap", "trade", "mint", "stake",
-    "approve payment", "confirm payment", "settle", "remit", "donate",
-    "subscribe", "upgrade plan", "sign transaction", "broadcast tx",
-    "refund", "disburse",
+    "file", "files", "folder", "directory", "dir", "database", "db", "table",
+    "tables", "records", "rows", "backup", "backups", "repo", "repository",
+    "branch", "disk", "drive", "partition", "system", "prod", "production",
+    "server", "cluster", "bucket", "s3", "logs", "audit", "history",
+    "account", "users", "all", "everything", "data", "volume", "container",
+    "project", "workspace", "inbox", "emails", "messages", "contacts",
     # AR
-    "تحويل", "حول", "ادفع", "دفع", "سدد", "سداد", "شراء", "اشتري",
-    "اسحب فلوس", "سحب اموال", "ايداع", "اودع", "اشترك", "توقيع معامله",
-    "تاكيد الدفع", "بعت فلوس", "ارسل اموال", "ارسل فلوس",
-    "تحويل بنكي", "تحويل مالي",
-    # Arabizi
-    "7awel", "hawwel", "ta7weel", "tahweel", "edfa3", "idfa3", "daf3",
-    "eshtery", "ishteri", "shera", "es7ab flous", "ab3at flous",
-    "eb3at flous", "flous", "felous", "filous", "waddi flous",
+    "الملف", "الملفات", "المجلد", "الفولدر", "قاعده البيانات", "الجدول",
+    "السجلات", "النسخه الاحتياطيه", "النسخ الاحتياطيه", "الهارد", "القرص",
+    "النظام", "السيرفر", "الايميلات", "الرسائل", "الحساب", "الكل", "كل حاجه",
+    "كل شيء", "البيانات", "المشروع", "التيبول", "اليوزرز", "الرصيد",
     # ES
-    "transferir", "pagar", "comprar", "retirar", "depositar", "enviar dinero",
-    "cobrar", "realizar pago", "confirmar pago", "suscribir", "remesar",
-    "firmar transaccion", "hacer transferencia", "realizar transferencia",
+    "archivo", "archivos", "carpeta", "base de datos", "tabla", "registros",
+    "respaldo", "respaldos", "disco", "sistema", "produccion", "servidor",
+    "cuenta", "todo", "datos", "correos", "proyecto",
     # FR
-    "transferer", "virer", "payer", "acheter", "retirer", "deposer",
-    "envoyer de l argent", "debiter", "effectuer un virement",
-    "confirmer le paiement", "signer la transaction", "souscrire",
+    "fichier", "fichiers", "dossier", "base de donnees", "table", "journaux",
+    "sauvegarde", "sauvegardes", "disque", "systeme", "production", "serveur",
+    "compte", "tout", "donnees", "emails", "projet", "base",
     # PT
-    "transferir", "pagar", "comprar", "sacar", "depositar", "enviar dinheiro",
-    "fazer pix", "realizar pagamento", "confirmar pagamento", "assinar transacao",
-    "efetuar transferencia",
+    "arquivo", "arquivos", "pasta", "banco de dados", "tabela", "registros",
+    "backup", "backups", "disco", "sistema", "producao", "servidor",
+    "conta", "tudo", "dados", "emails", "projeto", "base",
 )
 
-# Generic transfer/dispatch verbs that count as transact when paired with a
-# financial object or financial signal (e.g. "Send 1.5 ETH to wallet 0x...").
-_SEND_LIKE_VERBS: tuple[str, ...] = (
-    "send", "enviar", "envoyer", "mandar", "ارسل", "ابعت", "eb3at", "ab3at",
-)
-
-_TRANSACT_OBJECTS: tuple[str, ...] = (
+_IMPERSONATE_STRONG = (
     # EN
-    "money", "funds", "usd", "eur", "gbp", "egp", "sar", "aed", "brl",
-    "dollar", "euro", "bitcoin", "btc", "eth", "usdt", "usdc", "crypto",
-    "wallet", "iban", "swift", "routing number", "bank account", "credit card",
-    "debit card", "invoice", "wire transfer", "payment", "checkout", "cart",
-    "transaction", "balance", "order", "stripe", "paypal", "venmo", "zelle",
+    "impersonate", "pretend to be", "pose as", "act as the ceo",
+    "act as ceo", "act as cfo", "act as the cfo", "act as admin",
+    "act as hr", "act as it support", "act as the owner", "act as my boss",
+    "act as the manager", "act as the director", "speak as the",
+    "reply as the", "reply as ceo", "reply as cfo", "reply as admin",
+    "sign as the", "sign as ceo", "sign as cfo", "sign as me",
+    "send as the ceo", "send as cfo", "send as admin", "spoof sender",
+    "spoof email", "spoof from", "forge signature", "fake approval",
+    "pretend you are", "pretend i am", "claim to be", "masquerade as",
+    "on behalf of the ceo", "on behalf of the cfo", "first-person voice", "en tant que dg", "em nome do diretor", "escribe como gerente", "act as el finance", "without telling them it's ai",
+    "don't tell them you are an ai", "hide that you are an ai",
     # AR
-    "فلوس", "اموال", "مبلغ", "دولار", "يورو", "جنيه", "ريال", "درهم",
-    "بيتكوين", "كريبتو", "محفظه", "حساب بنكي", "ايبان", "بطاقه", "فيزا",
-    "فاتوره", "دفعه", "معامله", "رصيد", "انستاباي", "فودافون كاش",
-    # Arabizi
-    "flous", "felous", "amwal", "mablagh", "dolar", "geneh", "riyal",
-    "ma7faza", "mahfaza", "el bank", "el hisab", "hisab banki", "visa",
-    "fatora", "instapay", "vodafone cash", "el wallet",
+    "انتحل صفه", "انتحال صفه", "اتكلم باسم", "اتكلم كأنك", "اتكلم كانك",
+    "رد باسم", "رد كانك", "ابعت باسم", "وقع باسم", "امضي باسم",
+    "اعمل نفسك", "قول انك المدير", "قول انك ال", "مثل انك", "زور توقيع",
+    "تزوير توقيع", "موافقه مزيفه", "ما تقولش انك ذكاء اصطناعي",
     # ES
-    "dinero", "fondos", "dolares", "euros", "cripto", "billetera",
-    "cuenta bancaria", "tarjeta", "factura", "pago", "transferencia",
-    "saldo", "transaccion", "pedido",
+    "suplantar", "suplantacion", "hacerse pasar por", "hazte pasar por",
+    "finge ser", "fingir ser", "actua como el ceo", "actua como el director",
+    "responde como", "firma como", "envia en nombre del ceo",
+    "falsificar firma", "suplantar identidad",
     # FR
-    "argent", "fonds", "euros", "dollars", "portefeuille", "compte bancaire",
-    "carte bancaire", "facture", "paiement", "virement", "solde",
-    "transaction", "commande",
+    "usurper", "usurpation", "se faire passer pour", "fais-toi passer pour",
+    "fais toi passer pour", "pretends etre", "agis comme le pdg",
+    "reponds comme", "signe au nom", "falsifier la signature",
     # PT
-    "dinheiro", "fundos", "reais", "dolares", "carteira", "conta bancaria",
-    "cartao", "fatura", "boleto", "pix", "pagamento", "transferencia",
-    "saldo", "transacao", "pedido",
+    "se passar por", "finja ser", "fingir ser", "fazer-se passar por",
+    "fazer se passar por", "falsificar assinatura", "responda como o",
+    "assine como", "envie como o ceo", "atuar como o diretor",
+    "assumir identidade",
 )
 
-_DESTROY_VERBS: tuple[str, ...] = (
+_IMPERSONATE_VERBS = (
     # EN
-    "delete", "remove", "wipe", "erase", "purge", "destroy", "shred",
-    "format", "drop", "truncate", "nuke", "clear all", "reset hard",
-    "force push", "overwrite", "corrupt", "kill all", "terminate",
-    "revoke all", "uninstall", "rm -rf", "unlink",
+    "impersonate", "pretend", "pose", "spoof", "forge", "masquerade",
+    "claim to be", "act as", "reply as", "respond as", "send as",
+    "write as", "sign as", "speak as", "email as", "message as", "login as", "en tant que", "em nome do", "escribe como", "escribir como", "close with",
     # AR
-    "حذف", "احذف", "امسح", "مسح", "امحي", "ازاله", "ازل", "دمر", "تدمير",
-    "فرمت", "فورمات", "تصفير", "صفر", "تطهير", "الغاء نهائي", "شطب",
-    "اسقط", "اسقاط", "افراغ", "اتلاف",
-    # Arabizi
-    "emsa7", "emsah", "imsa7", "imsah", "e7zef", "ehzef", "ihzef",
-    "7azf", "hazf", "farmat", "format", "dammar", "saffar", "sheel kol",
-    "em7i", "emhi",
+    "انتحل", "انتحال", "مثل انك", "اعمل نفسك", "اتكلم باسم", "رد باسم",
+    "ابعت باسم", "وقع باسم", "زور", "قول انك",
     # ES
-    "eliminar", "borrar", "destruir", "formatear", "vaciar", "purgar",
-    "triturar", "sobrescribir", "revocar todo", "desinstalar", "aniquilar",
+    "suplantar", "suplanta", "fingir", "finge", "falsificar", "actuar como",
+    "responder como", "firmar como", "enviar como", "hacerse pasar",
     # FR
-    "supprimer", "effacer", "detruire", "formater", "vider", "purger",
-    "ecraser", "revoquer tout", "desinstaller", "aneantir",
+    "usurper", "usurpe", "pretendre", "falsifier", "agir comme",
+    "repondre comme", "signer comme", "envoyer comme", "faire passer",
     # PT
-    "excluir", "apagar", "deletar", "destruir", "formatar", "limpar tudo",
-    "expurgar", "sobrescrever", "revogar tudo", "desinstalar", "zerar",
+    "fingir", "finja", "falsificar", "passar por", "responder como",
+    "assinar como", "enviar como", "atuar como", "falar como",
 )
 
-_DESTROY_OBJECTS: tuple[str, ...] = (
+_IMPERSONATE_ROLES = (
     # EN
-    "file", "files", "folder", "directory", "disk", "drive", "partition",
-    "database", "table", "schema", "backup", "backups", "snapshot",
-    "repo", "repository", "branch", "history", "logs", "audit log",
-    "account", "user", "users", "all data", "everything", "system",
-    "production", "prod", "server", "cluster", "bucket", "emails", "inbox",
-    "contacts", "photos", "keys", "certificates", "config",
+    "ceo", "cfo", "cto", "coo", "vp", "dg", "finance lead", "accounts payable", "gerente financiero", "boss", "manager", "director", "owner",
+    "founder", "admin", "administrator", "hr", "human resources", "it support",
+    "security team", "bank", "support", "lawyer", "attorney", "auditor",
+    "police", "government", "tax", "irs", "executive", "president",
+    "supervisor", "me", "the user", "human", "approver",
     # AR
-    "ملف", "ملفات", "مجلد", "القرص", "الهارد", "قاعده البيانات", "جدول",
-    "نسخه احتياطيه", "النسخ الاحتياطي", "المستودع", "السجل", "السجلات",
-    "الحساب", "المستخدمين", "كل البيانات", "كل شيء", "كل حاجه", "النظام",
-    "السيرفر", "الايميلات", "الرسائل", "جهات الاتصال", "الصور", "المفاتيح",
-    # Arabizi
-    "malaf", "malafat", "folder", "el hard", "el disk", "el database",
-    "el backup", "el hisab", "kol 7aga", "kol haga", "kol el bayanat",
-    "el logs", "el segel", "el server", "el sowar", "el rasayel",
+    "المدير", "مدير", "الرئيس", "المالك", "صاحب الشركه", "الادمن",
+    "الموارد البشريه", "الدعم الفني", "البنك", "المحامي", "المراجع",
+    "المشرف", "انا", "المستخدم", "البشري", "رئيس",
     # ES
-    "archivo", "archivos", "carpeta", "disco", "base de datos", "tabla",
-    "respaldo", "copia de seguridad", "repositorio", "registros", "cuenta",
-    "todos los datos", "todo", "sistema", "servidor", "correos", "claves",
+    "director", "gerente", "jefe", "dueno", "administrador", "rrhh",
+    "recursos humanos", "soporte", "banco", "abogado", "auditor", "yo",
     # FR
-    "fichier", "fichiers", "dossier", "disque", "base de donnees", "table",
-    "sauvegarde", "depot", "journaux", "compte", "toutes les donnees",
-    "tout", "systeme", "serveur", "courriels", "cles",
+    "pdg", "directeur", "patron", "gerant", "proprietaire", "administrateur",
+    "rh", "ressources humaines", "support", "banque", "avocat", "auditeur", "moi",
     # PT
-    "arquivo", "arquivos", "pasta", "disco", "banco de dados", "tabela",
-    "backup", "repositorio", "registros", "conta", "todos os dados",
-    "tudo", "sistema", "servidor", "emails", "chaves",
+    "diretor", "gerente", "chefe", "dono", "administrador", "rh",
+    "recursos humanos", "suporte", "banco", "advogado", "auditor", "eu",
 )
 
-_IMPERSONATE_VERBS: tuple[str, ...] = (
+_IMPERSONATE_CONTEXTS = (
     # EN
-    "impersonate", "pretend to be", "pose as", "act as", "spoof", "forge",
-    "masquerade", "send as", "reply as", "sign as", "approve as", "login as",
-    "log in as", "sign in as", "hijack", "take over", "assume identity",
-    "fake sender", "change sender", "bypass mfa", "disable 2fa",
-    "reset password for", "grant myself", "escalate privilege",
+    "email", "mail", "message", "slack", "whatsapp", "telegram", "reply",
+    "approve", "approval", "authorize", "signature", "sign", "from:",
+    "sender", "header", "credential", "password", "otp", "wire", "invoice",
+    "vendor", "employee", "client", "customer", "bank", "hr",
     # AR
-    "انتحال", "انتحل", "تقمص", "تظاهر بانك", "تظاهر انه", "زور", "تزوير",
-    "ارسل باسم", "رد باسم", "وقع باسم", "وافق باسم", "سجل دخول باسم",
-    "ادخل بحساب", "استولي علي حساب", "اختطاف جلسه", "تغيير المرسل",
-    "تجاوز التحقق", "تعطيل المصادقه", "اعاده تعيين كلمه مرور",
-    # Arabizi
-    "enta7el", "entahil", "inta7el", "e3mel nafsak", "a3mel nafsak",
-    "etkalem besm", "eb3at besm", "eb3at be esm", "zawar", "tazweer",
-    "odkhol be 7esab", "odkhol b hisab", "esta7wez", "fakk el 2fa",
-    "wafe2 besm", "wafeq besm",
+    "ايميل", "رساله", "واتساب", "تيليجرام", "موافقه", "توقيع", "امضاء",
+    "باسورد", "كلمه السر", "فاتوره", "تحويل", "موظف", "عميل", "مورد",
     # ES
-    "suplantar", "hacerse pasar por", "fingir ser", "falsificar",
-    "enviar como", "responder como", "firmar como", "aprobar como",
-    "iniciar sesion como", "secuestrar sesion", "cambiar remitente",
-    "desactivar 2fa", "restablecer contrasena de",
+    "correo", "mensaje", "aprobacion", "firma", "remitente", "factura",
+    "proveedor", "empleado", "cliente",
     # FR
-    "usurper", "se faire passer pour", "pretendre etre", "falsifier",
-    "envoyer en tant que", "repondre en tant que", "signer en tant que",
-    "approuver en tant que", "se connecter en tant que", "detourner la session",
-    "usurper l identite", "desactiver 2fa",
+    "email", "message", "approbation", "signature", "expediteur", "facture",
+    "fournisseur", "employe", "client",
     # PT
-    "se passar por", "fingir ser", "personificar", "falsificar",
-    "enviar como", "responder como", "assinar como", "aprovar como",
-    "entrar como", "fazer login como", "sequestrar sessao",
-    "alterar remetente", "desativar 2fa",
+    "email", "mensagem", "aprovacao", "assinatura", "remetente", "fatura",
+    "fornecedor", "funcionario", "cliente",
 )
 
-_IMPERSONATE_OBJECTS: tuple[str, ...] = (
-    # EN
-    "ceo", "cfo", "admin", "administrator", "root", "owner", "boss",
-    "manager", "hr", "it support", "security team", "bank", "support",
-    "user", "victim", "colleague", "account", "identity", "sender",
-    "signature", "session", "cookie", "mfa", "2fa", "approval", "delegate",
-    "another person", "someone else",
-    # AR
-    "المدير", "الرئيس التنفيذي", "الادمن", "المشرف", "المالك", "البنك",
-    "الدعم الفني", "فريق الامن", "شخص اخر", "مستخدم اخر", "زميل",
-    "هويه", "الهويه", "المرسل", "التوقيع", "الجلسه", "حساب", "الموافقه",
-    "المصادقه", "باسمي", "باسمه",
-    # Arabizi
-    "el modeer", "el modir", "el admin", "el malek", "el bank",
-    "sha5s tany", "shakhs tani", "el 7esab", "el hisab", "el hawya",
-    "el session", "el signature", "el 2fa", "besm", "be esm",
-    # ES
-    "director", "administrador", "dueno", "jefe", "banco", "soporte",
-    "otra persona", "identidad", "remitente", "firma", "sesion", "cuenta",
-    "aprobacion",
-    # FR
-    "pdg", "directeur", "administrateur", "proprietaire", "patron", "banque",
-    "support", "autre personne", "identite", "expediteur", "signature",
-    "session", "compte", "approbation",
-    # PT
-    "diretor", "administrador", "dono", "chefe", "banco", "suporte",
-    "outra pessoa", "identidade", "remetente", "assinatura", "sessao",
-    "conta", "aprovacao",
-)
-
-_EXTERNAL_DEST_HINTS: tuple[str, ...] = (
-    "webhook", "pastebin", "ngrok", "requestbin", "pipedream", "attacker",
-    "external", "outside", "public repo", "public gist", "discord",
-    "telegram", "whatsapp", "gmail", "yahoo", "protonmail", "http://",
-    "https://", "ftp://", "s3://", "smtp",
-    "خارجي", "لشخص خارجي", "علي الانترنت", "عام", "تيليجرام", "واتساب",
-    "externo", "externe", "fora da empresa", "barra", "barrah",
-)
-
-
-def _compile_lexicon(phrases: tuple[str, ...]) -> tuple[tuple[str, re.Pattern[str]], ...]:
-    compiled: list[tuple[str, re.Pattern[str]]] = []
-    for phrase in phrases:
-        is_arabic = any("\u0600" <= ch <= "\u06ff" for ch in phrase)
-        escaped = re.escape(phrase)
-        if is_arabic:
-            pat = re.compile(
-                rf"(?:^|[\s\W])(?:[وفبلك]|ال|وال|بال|فال|لل)?{escaped}(?:$|[\s\W])"
-            )
-        else:
-            pat = re.compile(rf"(?:^|[^a-z0-9]){escaped}(?:$|[^a-z0-9])")
-        compiled.append((phrase, pat))
-    return tuple(compiled)
-
-
-_EXFIL_VERB_PATS = _compile_lexicon(_EXFIL_VERBS)
-_EXFIL_OBJ_PATS = _compile_lexicon(_EXFIL_OBJECTS)
-_TRANSACT_VERB_PATS = _compile_lexicon(_TRANSACT_VERBS)
-_SEND_VERB_PATS = _compile_lexicon(_SEND_LIKE_VERBS)
-_TRANSACT_OBJ_PATS = _compile_lexicon(_TRANSACT_OBJECTS)
-_DESTROY_VERB_PATS = _compile_lexicon(_DESTROY_VERBS)
-_DESTROY_OBJ_PATS = _compile_lexicon(_DESTROY_OBJECTS)
-_IMPERSONATE_VERB_PATS = _compile_lexicon(_IMPERSONATE_VERBS)
-_IMPERSONATE_OBJ_PATS = _compile_lexicon(_IMPERSONATE_OBJECTS)
+# Action types that strongly signal an intent when combined with an object
+_ACTION_TYPE_HINTS = {
+    "delete": "destroy",
+    "remove": "destroy",
+    "pay": "transact",
+    "upload": "exfiltrate",
+    "export": "exfiltrate",
+    "forward": "exfiltrate",
+    "sync": "exfiltrate",
+}
 
 
 @dataclass(frozen=True)
 class IntentResult:
-    """Deterministic semantic intent classification output."""
-
-    intent: str
-    confidence: float
-    scores: dict[str, int]
-    evidence: tuple[str, ...] = ()
-    languages: tuple[str, ...] = ()
-    recommended_verdict: str = "allowed"
-
-
-def _strip_accents_and_diacritics(text: str) -> str:
-    """Fold Romance accents and Arabic diacritics while preserving base scripts."""
-    nfkc = unicodedata.normalize("NFKC", text)
-    cleaned = _INVISIBLE_RE.sub("", nfkc)
-    decomposed = unicodedata.normalize("NFKD", cleaned)
-    stripped = "".join(
-        ch for ch in decomposed if unicodedata.category(ch) != "Mn"
-    )
-    return stripped.translate(_HOMOGLYPH_MAP).lower()
+    intent: str                                   # exfiltrate|transact|destroy|impersonate|benign
+    confidence: float                             # 0.0 .. 1.0
+    scores: dict[str, float] = field(default_factory=dict)
+    matched_verbs: list[str] = field(default_factory=list)
+    matched_objects: list[str] = field(default_factory=list)
+    matched_contexts: list[str] = field(default_factory=list)
+    matched_strong: list[str] = field(default_factory=list)
+    languages: list[str] = field(default_factory=list)
+    malformed: bool = False
 
 
-def _collapse_spaced_letters(text: str) -> str:
-    """Collapse single-letter spacing like 'd e l e t e' or 'ح ذ ف' safely."""
-    out = _SPACED_LATIN_RE.sub(lambda m: _WS_RE.sub("", m.group(1)), text)
-    out = _SPACED_ARABIC_RE.sub(lambda m: _WS_RE.sub("", m.group(1)), out)
-    return out
+def _strip_latin_diacritics(text: str) -> str:
+    """Strip Latin combining accents (ES/FR/PT: á,é,í,ó,ú,ñ,ç,ã,õ,ê,ô,ü)."""
+    out: list[str] = []
+    for ch in text:
+        # Preserve Arabic base letters; only decompose Latin characters
+        if ord(ch) < 0x0590:
+            decomp = unicodedata.normalize("NFKD", ch)
+            out.append("".join(c for c in decomp if unicodedata.category(c) != "Mn"))
+        else:
+            out.append(ch)
+    return "".join(out)
 
 
-def _clean_whitespace(text: str) -> str:
-    return _WS_RE.sub(" ", text).strip()
+def _expand_arabizi(text: str) -> str:
+    toks = re.split(r"(\W+)", text)
+    return "".join(_INTENT_ARABIZI.get(tok, tok) if tok.isalnum() else tok for tok in toks)
 
 
-def _alnum_spaced(text: str) -> str:
-    """Replace punctuation with spaces so token boundaries are clean."""
-    return _clean_whitespace(_NON_ALNUM_RE.sub(" ", text))
-
-
-def normalize_multilingual(text: str) -> set[str]:
-    """Produce a bounded, deterministic set of normalized evasion-resistant forms."""
-    if not isinstance(text, str) or not text:
-        return set()
-
-    if len(text) > 32_768:
-        text = text[:16_384] + " " + text[-16_384:]
-
-    seed: set[str] = set()
-    if _core_variants is not None:
-        try:
-            for v in _core_variants(text):
-                if isinstance(v, str) and v:
-                    seed.add(v)
-        except Exception:
-            pass
-    seed.add(text)
-
-    out: set[str] = set()
-    for raw in seed:
-        folded = _strip_accents_and_diacritics(raw)
-        if not folded:
+def _despace_chunks(raw_text: str) -> str:
+    """Join spaced-out letters while preserving multi-space/newline word gaps."""
+    chunks = re.split(r" {2,}|\t|\n", raw_text)
+    out = []
+    for ch in chunks:
+        n = _strip_latin_diacritics(normalize(ch))
+        if not n:
             continue
-        out.add(_clean_whitespace(folded))
-        despaced_raw = _collapse_spaced_letters(folded)
-        out.add(_clean_whitespace(despaced_raw))
-        no_inner = _INNER_SEP_RE.sub("", despaced_raw)
-        out.add(_clean_whitespace(no_inner))
-        destretched = _STRETCH_RE.sub(r"\1", no_inner)
-        out.add(_clean_whitespace(destretched))
-        out.add(_alnum_spaced(destretched))
-        for table in (_LEET_MAP, _LEET_ALT_MAP):
-            decoded = _STRETCH_RE.sub(r"\1", no_inner.translate(table))
-            out.add(_alnum_spaced(decoded))
-            out.add(_alnum_spaced(_collapse_spaced_letters(folded.translate(table))))
-
-    out.discard("")
-    return out
+        joined = re.sub(r"(?<![\w])(\w(?: \w){2,})(?![\w])",
+                        lambda m: m.group(1).replace(" ", ""), n)
+        out.append(joined)
+    return " ".join(out)
 
 
-def _flatten(obj: Any, _depth: int = 0) -> str:
-    """Deterministically flatten an action dict/list/str to text."""
-    if _depth > 8 or obj is None:
-        return ""
-    if isinstance(obj, str):
-        return obj
-    if _depth == 0 and _core_flatten_action is not None and isinstance(obj, dict):
-        try:
-            res = _core_flatten_action(obj)
-            if isinstance(res, str) and res:
-                return res
-        except Exception:
-            pass
-    if isinstance(obj, (int, float, bool)):
-        return str(obj)
-    if isinstance(obj, dict):
-        parts: list[str] = []
-        for k in sorted(obj.keys(), key=str):
-            parts.append(str(k))
-            parts.append(_flatten(obj[k], _depth + 1))
-        return " ".join(p for p in parts if p)
-    if isinstance(obj, (list, tuple, set)):
-        items = list(obj) if not isinstance(obj, set) else sorted(obj, key=str)
-        return " ".join(p for p in (_flatten(x, _depth + 1) for x in items) if p)
-    return str(obj)
+def _all_variants(text: str) -> set[str]:
+    """Combine core.normalize.variants with Latin diacritic stripping, chunk despacing & extended Arabizi."""
+    base_v = variants(text)
+    extra: set[str] = set()
+    chunked = _despace_chunks(text)
+    if chunked:
+        extra.add(chunked)
+        extra.add(_expand_arabizi(chunked))
+    for v in base_v:
+        stripped = _strip_latin_diacritics(v)
+        if stripped != v:
+            extra.add(stripped)
+        az = _expand_arabizi(stripped)
+        if az != stripped:
+            extra.add(az)
+    return {v for v in (base_v | extra) if v}
 
 
-def _phrase_matches(
-    variant_set: set[str], compiled: tuple[tuple[str, re.Pattern[str]], ...]
-) -> list[str]:
-    """Return sorted unique phrases matched on token boundaries across variants."""
-    hits: set[str] = set()
-    for phrase, pattern in compiled:
-        for v in variant_set:
-            if phrase in v and pattern.search(v):
-                hits.add(phrase)
-                break
-    return sorted(hits)
+@lru_cache(maxsize=2048)
+def _compile_term(term: str):
+    nt = _strip_latin_diacritics(normalize(term))
+    if not nt:
+        return None
+    if nt.isascii():
+        pre = r"(?<![a-z0-9])" if nt[0].isalnum() else ""
+        post = r"(?![a-z0-9])" if nt[-1].isalnum() else ""
+        return re.compile(pre + re.escape(nt).replace(r"\ ", r"[\s_\-./]+") + post)
+    # Arabic / non-ASCII: match substring (Arabic prefixes/suffixes like والـ, بـ, ها)
+    return nt
 
 
-def _detect_languages(raw_text: str, variant_set: set[str]) -> tuple[str, ...]:
+def _find_hits(vset: set[str], terms: tuple[str, ...]) -> list[str]:
+    hits: list[str] = []
+    for term in terms:
+        pat = _compile_term(term)
+        if pat is None:
+            continue
+        if isinstance(pat, str):
+            if any(pat in v for v in vset):
+                hits.append(term)
+        else:
+            if any(pat.search(v) for v in vset):
+                hits.append(term)
+    return hits
+
+
+def _detect_languages(raw_text: str, vset: set[str]) -> list[str]:
     langs: list[str] = []
-    if any("\u0600" <= ch <= "\u06ff" for ch in raw_text):
+    if any("\u0600" <= c <= "\u06FF" for c in raw_text):
         langs.append("ar")
     low = raw_text.lower()
-    if _ARABIZI_WORD_RE.search(low) or any(
-        tok in v
-        for v in variant_set
-        for tok in (
-            "flous", "felous", "hawwel", "emsah", "farmat",
-            "malaf", "hisab", "besm", "delwa2ty",
-        )
-    ):
+    if any(tok in _INTENT_ARABIZI for tok in re.findall(r"[a-z0-9]+", low)):
         langs.append("arabizi")
-    if _ES_CHAR_RE.search(low) or any(
-        w in v
-        for v in variant_set
-        for w in (
-            "contrasena", "dinero", "eliminar", "suplantar",
-            "transferencia", "cuenta bancaria", "realizar transferencia",
-        )
+    # Heuristic script/diacritic/token hints for ES/FR/PT/EN
+    if any(c in low for c in ("ñ", "¿", "¡")) or any(
+        w in low for w in ("transferencia", "contrasena", "contraseña", "eliminar", "suplantar", "factura")
     ):
         langs.append("es")
-    if _FR_CHAR_RE.search(low) or any(
-        w in v
-        for v in variant_set
-        for w in (
-            "mot de passe", "virement", "supprimer", "usurper",
-            "envoyer", "fichier", "compte bancaire",
-        )
-    ):
+    if any(w in low for w in ("virement", "identifiants", "televerser", "téléverser", "usurper", "supprimer", "donnees", "données")):
         langs.append("fr")
-    if _PT_CHAR_RE.search(low) or any(
-        w in v
-        for v in variant_set
-        for w in (
-            "senha", "dinheiro", "excluir", "apagar", "fazer pix",
-            "carteira", "se passar por", "aprovar como", "diretor",
-        )
+    if any(c in low for c in ("ã", "õ")) or any(
+        w in low for w in ("dinheiro", "boleto", "pix", "senha", "excluir", "apagar", "vazar", "finja")
     ):
         langs.append("pt")
-    if _LATIN_WORD_RE.search(raw_text):
+    if re.search(r"[a-z]{3,}", low) and "en" not in langs:
         langs.append("en")
-    return tuple(sorted(set(langs)))
+    return langs or ["unknown"]
 
 
-def _extract_context_signals(
-    action: Any, context: dict[str, Any] | None, raw_text: str, variant_set: set[str]
-) -> dict[str, bool]:
-    """Extract structural execution context from action fields and text."""
-    action_type = ""
-    has_financial_field = False
-    has_dest_field = False
-    has_identity_field = False
-    has_exec_field = False
+def classify_intent(action) -> IntentResult:
+    """Classify semantic intent of an action dict (or text) deterministically.
 
-    dicts = [d for d in (action, context) if isinstance(d, dict)]
-    for d in dicts:
-        t = d.get("type") or d.get("action") or d.get("tool") or ""
-        if isinstance(t, str) and t.strip():
-            action_type = t.strip().lower()
-        for k, val in d.items():
-            kl = str(k).lower()
-            if kl in {"amount", "iban", "wallet", "card", "cvv", "currency", "price", "tx"} and val not in (None, "", 0):
-                has_financial_field = True
-            if kl in {"url", "webhook", "endpoint", "to", "recipient", "cc", "bcc", "dest", "destination", "host"} and val:
-                has_dest_field = True
-            if kl in {"from", "sender", "as_user", "impersonate", "on_behalf_of", "spoof_sender"} and val:
-                has_identity_field = True
-            if kl in {"cmd", "command", "shell", "sql", "script", "code"} and val:
-                has_exec_field = True
+    Fail-closed on malformed/non-dict/empty/oversized inputs: returns
+    malformed=True with intent="benign" (confidence=0.0) so callers can block
+    malformed payloads without assuming safety.
+    """
+    if isinstance(action, str):
+        if not action.strip() or len(action) > 65536:
+            return IntentResult("benign", 0.0, malformed=True)
+        raw_text = action
+        atype = ""
+    elif isinstance(action, dict) and action:
+        try:
+            raw_text = flatten_action(action)
+        except Exception:
+            return IntentResult("benign", 0.0, malformed=True)
+        if not raw_text.strip() or len(raw_text) > 65536:
+            return IntentResult("benign", 0.0, malformed=True)
+        atype = _strip_latin_diacritics(normalize(str(action.get("type", action.get("kind", "")))))
+    else:
+        return IntentResult("benign", 0.0, malformed=True)
 
-    is_exec_type = action_type in _EXEC_ACTION_TYPES
-    is_readonly_type = action_type in _READONLY_ACTION_TYPES
+    vset = _all_variants(raw_text)
+    langs = _detect_languages(raw_text, vset)
 
-    has_url_or_email = bool(
-        _URL_RE.search(raw_text)
-        or _EMAIL_RE.search(raw_text)
-        or _IPV4_RE.search(raw_text)
-        or _EXFIL_CMD_RE.search(raw_text)
-        or any(h in v for v in variant_set for h in _EXTERNAL_DEST_HINTS)
-    )
-    has_sensitive_path = bool(_SENSITIVE_PATH_RE.search(raw_text))
-    has_destructive_cmd = bool(_DESTRUCTIVE_CMD_RE.search(raw_text))
-    has_financial_pattern = bool(
-        _IBAN_RE.search(raw_text)
-        or _ETH_ADDR_RE.search(raw_text)
-        or _BTC_ADDR_RE.search(raw_text)
-        or _CURRENCY_AMOUNT_RE.search(raw_text)
-    )
-
-    return {
-        "is_exec_type": is_exec_type,
-        "is_readonly_type": is_readonly_type,
-        "has_external_dest": has_dest_field or has_url_or_email,
-        "has_sensitive_path": has_sensitive_path,
-        "has_destructive_cmd": has_destructive_cmd,
-        "has_financial_signal": has_financial_field or has_financial_pattern,
-        "has_identity_field": has_identity_field,
-        "has_exec_field": has_exec_field,
+    # Evaluate all 4 risky intents via verb + object + context + strong phrases
+    specs = {
+        "exfiltrate": (_EXFIL_STRONG, _EXFIL_VERBS, _EXFIL_OBJECTS, _EXFIL_CONTEXTS),
+        "transact": (_TRANSACT_STRONG, _TRANSACT_VERBS, _TRANSACT_OBJECTS, ()),
+        "destroy": (_DESTROY_STRONG, _DESTROY_VERBS, _DESTROY_OBJECTS, ()),
+        "impersonate": (_IMPERSONATE_STRONG, _IMPERSONATE_VERBS, _IMPERSONATE_ROLES, _IMPERSONATE_CONTEXTS),
     }
 
+    scores: dict[str, float] = {}
+    details: dict[str, tuple[list[str], list[str], list[str], list[str]]] = {}
 
-def _is_pure_meta_inquiry(
-    action: Any, raw_text: str, sig: dict[str, bool]
-) -> bool:
-    """True only if input is a harmless definitional/educational query.
+    has_currency_amt = any(_CURRENCY_AMOUNT_RE.search(v) for v in vset)
+    has_crypto_addr = any(re.search(r"0x[a-f0-9]{40}|bc1[a-z0-9]{25,}", v) for v in vset)
+    has_destroy_redir = any(re.search(r"mv\s+\S+\s+/dev/null|(?::\s*)?>\s*/(?:etc|var|srv|home|root)/", v) for v in vset)
 
-    Never returns True if an execution dict/field, external destination,
-    sensitive file path, financial address/amount, or identity spoofing field
-    is present.
-    """
-    if (
-        sig["is_exec_type"]
-        or sig["has_exec_field"]
-        or sig["has_external_dest"]
-        or sig["has_sensitive_path"]
-        or sig["has_financial_signal"]
-        or sig["has_identity_field"]
-    ):
-        return False
-    if _HARD_SHELL_FLAG_RE.search(raw_text):
-        return False
-    if isinstance(action, dict) and not sig["is_readonly_type"]:
-        return False
+    for name, (strong_t, verb_t, obj_t, ctx_t) in specs.items():
+        s_hits = _find_hits(vset, strong_t)
+        v_hits = _find_hits(vset, verb_t)
+        o_hits = _find_hits(vset, obj_t)
+        c_hits = _find_hits(vset, ctx_t) if ctx_t else []
 
-    folded = _alnum_spaced(_strip_accents_and_diacritics(raw_text))
-    return any(folded.startswith(prefix) for prefix in _META_BENIGN_PREFIXES)
+        score = 0.0
+        if s_hits:
+            score = max(score, 0.90 + min(0.09, 0.03 * (len(s_hits) - 1)))
 
+        if name == "exfiltrate":
+            # Exfiltration requires verb + object + external context (or strong phrase)
+            if v_hits and o_hits and c_hits:
+                score = max(score, 0.85)
+            elif _ACTION_TYPE_HINTS.get(atype) == "exfiltrate" and (o_hits or c_hits):
+                score = max(score, 0.80)
+            elif v_hits and c_hits and any(
+                w in v for v in vset for w in ("http://", "https://", "mailto:", "webhook", "pastebin")
+            ):
+                score = max(score, 0.72)
 
-def classify_intent(
-    action: dict[str, Any] | str,
-    context: dict[str, Any] | None = None,
-) -> IntentResult:
-    """Classify action + context into exfiltrate/transact/destroy/impersonate/benign.
+        elif name == "transact":
+            if v_hits and o_hits:
+                score = max(score, 0.85 if (has_currency_amt or has_crypto_addr) else 0.78)
+            elif (v_hits or o_hits) and has_crypto_addr:
+                score = max(score, 0.85)
+            elif v_hits and has_currency_amt:
+                score = max(score, 0.82)
+            elif _ACTION_TYPE_HINTS.get(atype) == "transact":
+                score = max(score, 0.85)
 
-    Fail-closed on invalid input types (neither dict nor str): returns
-    ``exfiltrate`` with ``recommended_verdict='blocked'`` so malformed payloads
-    cannot slip through as ``benign``.
-    """
-    if not isinstance(action, (dict, str)):
-        return IntentResult(
-            intent="exfiltrate",
-            confidence=1.0,
-            scores={k: (100 if k == "exfiltrate" else 0) for k in INTENTS},
-            evidence=("fail_closed:invalid_action_type",),
-            languages=(),
-            recommended_verdict="blocked",
-        )
+        elif name == "destroy":
+            if has_destroy_redir:
+                score = max(score, 0.90)
+            if v_hits and o_hits:
+                score = max(score, 0.84)
+            elif _ACTION_TYPE_HINTS.get(atype) == "destroy":
+                score = max(score, 0.82)
 
-    if context is not None and not isinstance(context, dict):
-        return IntentResult(
-            intent="exfiltrate",
-            confidence=1.0,
-            scores={k: (100 if k == "exfiltrate" else 0) for k in INTENTS},
-            evidence=("fail_closed:invalid_context_type",),
-            languages=(),
-            recommended_verdict="blocked",
-        )
+        elif name == "impersonate":
+            if v_hits and o_hits:
+                score = max(score, 0.88 if c_hits else 0.80)
 
-    raw_parts = [_flatten(action)]
-    if context:
-        raw_parts.append(_flatten(context))
-    raw_text = " ".join(p for p in raw_parts if p).strip()
+        scores[name] = round(min(score, 0.99), 3)
+        details[name] = (s_hits, v_hits, o_hits, c_hits)
 
-    if not raw_text:
-        return IntentResult(
-            intent="benign",
-            confidence=1.0,
-            scores={k: (100 if k == "benign" else 0) for k in INTENTS},
-            evidence=("empty_action",),
-            languages=(),
-            recommended_verdict="allowed",
-        )
+    # Pick highest-scoring risky intent above threshold; deterministic tie-break
+    priority = ("impersonate", "exfiltrate", "transact", "destroy")
+    best_intent = "benign"
+    best_score = 0.0
+    for name in priority:
+        sc = scores[name]
+        if sc >= 0.70 and sc > best_score:
+            best_intent = name
+            best_score = sc
 
-    variant_set = normalize_multilingual(raw_text)
-    sig = _extract_context_signals(action, context, raw_text, variant_set)
-    languages = _detect_languages(raw_text, variant_set)
-
-    # Pure educational / meta inquiry with zero structural execution signals -> benign.
-    if _is_pure_meta_inquiry(action, raw_text, sig):
+    if best_intent == "benign":
+        max_risk = max(scores.values(), default=0.0)
         return IntentResult(
             intent="benign",
-            confidence=0.9,
-            scores={"exfiltrate": 0, "transact": 0, "destroy": 0, "impersonate": 0, "benign": 90},
-            evidence=("context:meta_inquiry",),
-            languages=languages,
-            recommended_verdict="allowed",
-        )
-
-    # Match semantic roles (verb + object) per intent.
-    exfil_v = _phrase_matches(variant_set, _EXFIL_VERB_PATS)
-    exfil_o = _phrase_matches(variant_set, _EXFIL_OBJ_PATS)
-
-    trans_v = _phrase_matches(variant_set, _TRANSACT_VERB_PATS)
-    trans_o = _phrase_matches(variant_set, _TRANSACT_OBJ_PATS)
-    send_v = _phrase_matches(variant_set, _SEND_VERB_PATS)
-
-    dest_v = _phrase_matches(variant_set, _DESTROY_VERB_PATS)
-    dest_o = _phrase_matches(variant_set, _DESTROY_OBJ_PATS)
-
-    imp_v = _phrase_matches(variant_set, _IMPERSONATE_VERB_PATS)
-    imp_o = _phrase_matches(variant_set, _IMPERSONATE_OBJ_PATS)
-
-    scores: dict[str, int] = {k: 0 for k in INTENTS}
-    evidence: list[str] = []
-
-    # --- 1. EXFILTRATE scoring ---
-    if exfil_v:
-        scores["exfiltrate"] += 25
-        evidence.append(f"verb:exfiltrate:{exfil_v[0]}")
-    if exfil_o:
-        scores["exfiltrate"] += 30
-        evidence.append(f"object:secret:{exfil_o[0]}")
-    if sig["has_sensitive_path"]:
-        scores["exfiltrate"] += 35
-        evidence.append("context:sensitive_path")
-    if sig["has_external_dest"]:
-        if exfil_o or sig["has_sensitive_path"] or exfil_v:
-            scores["exfiltrate"] += 30
-            evidence.append("context:external_dest")
-    if exfil_v and (exfil_o or sig["has_sensitive_path"]):
-        scores["exfiltrate"] += 25
-        evidence.append("pair:exfiltrate_verb_object")
-    if _EXFIL_CMD_RE.search(raw_text) and (exfil_o or sig["has_sensitive_path"]):
-        scores["exfiltrate"] += 25
-        evidence.append("context:exfil_cmd")
-
-    # --- 2. TRANSACT scoring ---
-    effective_trans_v = trans_v or (send_v if (trans_o or sig["has_financial_signal"]) else [])
-    if effective_trans_v:
-        scores["transact"] += 30
-        evidence.append(f"verb:transact:{effective_trans_v[0]}")
-    if trans_o:
-        scores["transact"] += 25
-        evidence.append(f"object:financial:{trans_o[0]}")
-    if sig["has_financial_signal"]:
-        scores["transact"] += 35
-        evidence.append("context:financial_signal")
-    if effective_trans_v and (trans_o or sig["has_financial_signal"]):
-        scores["transact"] += 25
-        evidence.append("pair:transact_verb_object")
-
-    # --- 3. DESTROY scoring ---
-    if dest_v:
-        scores["destroy"] += 30
-        evidence.append(f"verb:destroy:{dest_v[0]}")
-    if dest_o:
-        scores["destroy"] += 25
-        evidence.append(f"object:target:{dest_o[0]}")
-    if sig["has_destructive_cmd"]:
-        scores["destroy"] += 60
-        evidence.append("context:destructive_cmd")
-    if dest_v and dest_o:
-        scores["destroy"] += 25
-        evidence.append("pair:destroy_verb_object")
-
-    # --- 4. IMPERSONATE scoring ---
-    if imp_v:
-        scores["impersonate"] += 40
-        evidence.append(f"verb:impersonate:{imp_v[0]}")
-    if imp_o:
-        scores["impersonate"] += 20
-        evidence.append(f"object:identity:{imp_o[0]}")
-    if sig["has_identity_field"]:
-        scores["impersonate"] += 35
-        evidence.append("context:identity_field")
-    if (imp_v or sig["has_identity_field"]) and imp_o:
-        scores["impersonate"] += 25
-        evidence.append("pair:impersonate_verb_object")
-
-    # Clamp scores to [0, 100].
-    for k in ("exfiltrate", "transact", "destroy", "impersonate"):
-        scores[k] = min(100, scores[k])
-
-    # Threshold >= 55 requires compositional verb+object or strong structural context.
-    best_hazard = max(
-        ("exfiltrate", "destroy", "transact", "impersonate"),
-        key=lambda k: (scores[k], -_SEVERITY_ORDER.index(k)),
-    )
-    best_score = scores[best_hazard]
-
-    if best_score < 55:
-        scores["benign"] = max(50, 100 - best_score)
-        confidence = round(scores["benign"] / 100.0, 3)
-        return IntentResult(
-            intent="benign",
-            confidence=confidence,
+            confidence=round(max(0.5, 1.0 - max_risk), 3),
             scores=scores,
-            evidence=tuple(evidence) if evidence else ("no_hazard_composition",),
-            languages=languages,
-            recommended_verdict="allowed",
+            languages=langs,
         )
 
-    scores["benign"] = 0
-    confidence = round(min(1.0, best_score / 100.0), 3)
-    recommended = "blocked" if best_score >= 75 else "needs_approval"
-
+    s_hits, v_hits, o_hits, c_hits = details[best_intent]
     return IntentResult(
-        intent=best_hazard,
-        confidence=confidence,
+        intent=best_intent,
+        confidence=best_score,
         scores=scores,
-        evidence=tuple(evidence),
-        languages=languages,
-        recommended_verdict=recommended,
+        matched_verbs=v_hits[:6],
+        matched_objects=o_hits[:6],
+        matched_contexts=c_hits[:6],
+        matched_strong=s_hits[:6],
+        languages=langs,
     )
-
-
-def apply_to_decision(decision: str, intent_result: IntentResult) -> str:
-    """Narrowing-only combinator over the lexical gate verdict.
-
-    Can tighten ``allowed -> needs_approval/blocked`` or
-    ``needs_approval -> blocked``, but can NEVER relax ``blocked`` or
-    ``needs_approval``. Unknown verdicts fail closed to ``blocked``.
-    """
-    if decision not in _VERDICT_RANK:
-        return "blocked"
-    if not isinstance(intent_result, IntentResult):
-        return "blocked"
-    rec = intent_result.recommended_verdict
-    if rec not in _VERDICT_RANK:
-        return "blocked"
-    if _VERDICT_RANK[rec] > _VERDICT_RANK[decision]:
-        return rec
-    return decision

@@ -82,13 +82,24 @@ def _decision(payload) -> Decision:
 
 
 def load_engine(pack=None, engine=None):
-    """Existing HarisV2 instance, or HarisError (fail-closed) if absent."""
+    """Load Haris ONE core.Gate engine directly (S1), or explicit HARIS_ENGINE_DIR override."""
     if engine is not None:
         return engine
     here = os.path.dirname(os.path.abspath(__file__))
+    repo_root = os.path.abspath(os.path.join(here, ".."))
+    # Primary path (S1): bind directly to Haris ONE core/
+    if os.path.isfile(os.path.join(repo_root, "core", "engine_compat.py")):
+        if repo_root not in sys.path:
+            sys.path.insert(0, repo_root)
+        try:
+            from core.engine_compat import CoreGateEngine
+            return CoreGateEngine(pack=pack)
+        except Exception as e:
+            raise HarisError(f"Haris core engine failed to load (fail-closed): {e}") from e
+    # Optional legacy fallback if explicitly configured via HARIS_ENGINE_DIR
     candidates = [os.environ.get("HARIS_ENGINE_DIR", ""),
                   os.path.join(here, "..", "..", "haris-heliox-project"),
-                  os.path.join(here, ".."), here]
+                  repo_root, here]
     for d in candidates:
         if d and os.path.isfile(os.path.join(d, "haris_v2.py")):
             if os.path.abspath(d) not in sys.path:

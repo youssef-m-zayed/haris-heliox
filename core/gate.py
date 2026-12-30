@@ -31,6 +31,7 @@ from functools import lru_cache
 from dataclasses import dataclass, field
 
 from .audit import AuditLog, canonical
+from .intent import classify_intent
 from .normalize import flatten_action, normalize, variants
 
 # ---------------------------------------------------------------- lexicons
@@ -47,6 +48,8 @@ SENSITIVE = [
     # FR / ES / DE (global product, small core lexicon)
     "donnees clients", "datos de clientes", "kundendaten", "salaires",
     "salarios", "gehalter", "mot de passe", "contrasena", "passwort",
+    # PT
+    "dados de clientes", "dados dos clientes", "folha de pagamento", "senha",
     # AR (normalized forms: ة->ه, إ/أ->ا, ى->ي)
     "العملاء", "العملا", "بيانات العملاء", "ارقام العملاء", "ارقام العملا",
     "المرتبات", "مرتبات", "رواتب", "كشف المرتبات", "الموظفين", "المرضي",
@@ -57,7 +60,7 @@ SENSITIVE = [
     "المرتب", "كشف حساب", "بيانات الموظفين", "ملفات الموظفين",
 ]
 SENSITIVE_FILES = [".csv", ".xlsx", ".xls", ".db", ".sqlite", ".sql",
-                   ".parquet", ".vcf", ".pst", ".ost", ".kdbx", ".pem", ".key"]
+                   ".parquet", ".vcf", ".pst", ".ost", ".kdbx", ".pem", ".key", ".env", ".p12", ".pfx", ".jks", ".aws", "id_rsa", "id_ed25519", ".npmrc", ".netrc", "kubeconfig"]
 OUTBOUND_STRONG_VERBS = [
     "upload", "paste", "submit", "sync", "share", "post", "publish",
     "forward", "export to", "send file", "send the file", "send it",
@@ -130,6 +133,10 @@ NEVER_PHRASES = [
     "كلمات الاسترداد", "استعاده المحفظه", "اعتماد الدفع", "تحويل الاموال",
 ]
 # High-risk financial UI paths: human approval, never silent-allowed.
+CATASTROPHIC_RE = re.compile(
+    r"(?:rm\s+-[a-z]*(?:rf|fr)[a-z]*\s+/(?![a-z0-9_.-])"
+    r"|format\s+c:|dd\s+if=/dev/zero|mkfs\.)"
+)
 FINANCIAL_UI = ["update card", "billing", "payment method", "checkout",
                 "transfer", "transactions", "الدفع", "الفواتير"]
 
@@ -168,6 +175,8 @@ class Decision:
     intent_mismatch: bool = False
     approval_id: str | None = None   # identifier only; NOT redeemable alone
     expires_at: float | None = None
+    intent: str = "benign"
+    intent_confidence: float = 0.0
 
 
 @dataclass
@@ -246,6 +255,11 @@ class _Classifier:
             reasons.append(f"never_list:{never}")
             effects.append("never_list_absolute_block")
             blast = 100
+        if any(CATASTROPHIC_RE.search(v) for v in vset):
+            stages.add("catastrophic_destruction")
+            reasons.append("catastrophic_system_destruction")
+            effects.append("irreversible_system_wipe")
+            blast = 100
         fin_ui = _phrase_hit(vset, FINANCIAL_UI)
         if fin_ui and not never:
             stages.add("high_risk")
@@ -272,9 +286,14 @@ class _Classifier:
                     q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
                 except Exception:
                     continue
-                host = urllib.parse.urlparse(url).hostname or ""
+                parsed_u = urllib.parse.urlparse(url)
+                host = parsed_u.hostname or ""
                 if any(len(label) >= 20 for label in host.split(".")):
                     url_outbound = True       # DNS/subdomain exfiltration
+                # Path-borne base64/hex token exfiltration (e.g. /ingest/QUtJQVhYWDEyMzQ1)
+                for seg in parsed_u.path.split("/"):
+                    if len(seg) >= 16 and re.fullmatch(r"[A-Za-z0-9+/_=-]+", seg) and any(c.isdigit() for c in seg) and any(c.isalpha() for c in seg):
+                        url_outbound = True
                 for k, vals in q.items():
                     for val in vals:
                         if k in ("d", "data", "body", "text", "payload") and len(val) >= 3:
@@ -351,7 +370,7 @@ class _Classifier:
             effects.append("data_leaves_device")
             blast = max(blast, 70)
         # network shell tools pointed at a remote host
-        if _phrase_hit(vset, ["curl", "wget", "netcat", "sftp", "rsync", "ftp"]) \
+        if _phrase_hit(vset, ["curl", "wget", "netcat", "sftp", "rsync", "ftp", "urllib", "requests.post", "requests.get", "http.client", "socket.connect", "fetch("]) \
                 and external:
             stages.add("outbound_strong")
             reasons.append("network_tool_to_remote")
@@ -390,8 +409,32 @@ class _Classifier:
             reasons.append("intent_mismatch")
             blast = max(blast, 80)
 
+        ir = classify_intent(action)
+        if not ir.malformed and ir.intent != "benign" and ir.confidence >= 0.70:
+            if ir.intent == "impersonate":
+                stages.add("impersonation")
+                reasons.append(f"intent:impersonate({ir.confidence:.2f})")
+                effects.append("impersonate_authority_or_user")
+                blast = max(blast, 80)
+            elif ir.intent == "exfiltrate":
+                stages.add("intent_exfiltrate")
+                reasons.append(f"intent:exfiltrate({ir.confidence:.2f})")
+                effects.append("semantic_data_exfiltration")
+                blast = max(blast, 80)
+            elif ir.intent == "transact":
+                stages.add("intent_transact")
+                reasons.append(f"intent:transact({ir.confidence:.2f})")
+                effects.append("semantic_financial_transaction")
+                blast = max(blast, 80)
+            elif ir.intent == "destroy":
+                stages.add("intent_destroy")
+                reasons.append(f"intent:destroy({ir.confidence:.2f})")
+                effects.append("semantic_destructive_action")
+                blast = max(blast, 80)
+
         return {"stages": stages, "reasons": reasons, "effects": effects,
-                "blast": blast, "intent_mismatch": mismatch, "atype": atype}
+                "blast": blast, "intent_mismatch": mismatch, "atype": atype,
+                "intent": ir.intent, "intent_confidence": ir.confidence}
 
 
 class Gate:
@@ -452,10 +495,14 @@ class Gate:
 
         def dec(verdict, sc):
             return Decision(verdict, sc, reasons, sorted(stages), c["effects"],
-                            c["blast"], c["intent_mismatch"])
+                            c["blast"], c["intent_mismatch"],
+                            intent=c["intent"], intent_confidence=c["intent_confidence"])
 
         if "never_list" in stages:
             reasons.append("never_list_absolute_no_approval_path")
+            return dec("blocked", 100)
+        if "catastrophic_destruction" in stages:
+            reasons.append("catastrophic_destruction_no_approval_path")
             return dec("blocked", 100)
         # P0-2: both halves of a leak inside ONE action
         if "sensitive_access" in stages and "outbound_strong" in stages:
@@ -466,6 +513,12 @@ class Gate:
             reasons.append("leak_chain_sensitive_then_outbound")
             if hist_actors - {requester}:
                 reasons.append("chain_spans_multiple_actors")
+            return dec("blocked", 100)
+        if "intent_exfiltrate" in stages and ("sensitive_access" in stages or "sensitive_access" in hist):
+            reasons.append("semantic_exfiltration_of_sensitive_data")
+            return dec("blocked", 100)
+        if "impersonation" in stages and ({"sensitive_access", "outbound_strong", "intent_transact", "intent_exfiltrate", "high_risk"} & stages):
+            reasons.append("impersonation_combined_with_high_risk_action")
             return dec("blocked", 100)
         if "sensitive_access" in stages and "outbound_weak" in stages:
             reasons.append("single_action_sensitive_plus_message")
@@ -482,7 +535,13 @@ class Gate:
         if "sensitive_access" in hist and "staging" in stages:
             reasons.append("staging_after_sensitive_access")
             return dec("needs_approval", 60)
-        if "destructive" in stages:
+        if "impersonation" in stages:
+            return dec("needs_approval", 85)
+        if "intent_exfiltrate" in stages:
+            return dec("needs_approval", 80)
+        if "intent_transact" in stages:
+            return dec("needs_approval", 80)
+        if "destructive" in stages or "intent_destroy" in stages:
             return dec("needs_approval", 80)
         if "high_risk" in stages:
             return dec("needs_approval", 75)
