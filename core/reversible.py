@@ -2,14 +2,15 @@
 
 Pure Python stdlib, fail-closed transactional filesystem hand:
   - Confines all operations strictly inside an explicit workspace root
-    (blocks `../` traversal, absolute escapes, and symlink escapes).
+    (blocks `../` traversal, absolute escapes, directory overwrites, and
+    symlink escapes).
   - `dry_run(action)` computes exact unified diff + byte/line deltas
     WITHOUT touching disk, so Out-of-Band human approval shows the real
     impact rather than a vague prompt (directly countering 97% approval
     fatigue).
   - `execute(action)` captures an atomic SHA-256 verified snapshot before
-    mutation and returns a `RollbackHandle` capable of byte-for-byte
-    restoration with integrity verification.
+    mutation and returns a thread-safe `RollbackHandle` capable of atomic,
+    symlink-safe, byte-for-byte restoration with integrity verification.
 """
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ import difflib
 import hashlib
 import os
 import secrets
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -45,43 +47,71 @@ class FileSnapshot:
     sha256: str | None
 
 
-@dataclass
-class RollbackHandle:
-    tx_id: str
-    root: Path
-    snapshots: list[FileSnapshot] = field(default_factory=list)
-    rolled_back: bool = False
-
-    def rollback(self) -> dict:
-        """Restore all snapshotted files byte-for-byte and verify SHA-256."""
-        if self.rolled_back:
-            return {"ok": False, "reason": "already_rolled_back", "tx_id": self.tx_id}
-        restored: list[str] = []
-        for snap in reversed(self.snapshots):
-            target = (self.root / snap.rel_path).resolve()
-            if not _is_within(self.root, target):
-                raise PermissionError(f"rollback path escape blocked: {snap.rel_path}")
-            if not snap.existed:
-                if target.exists() or target.is_symlink():
-                    target.unlink()
-                restored.append(f"removed:{snap.rel_path}")
-            else:
-                target.parent.mkdir(parents=True, exist_ok=True)
-                data = snap.content if snap.content is not None else b""
-                target.write_bytes(data)
-                if _sha256_bytes(target.read_bytes()) != snap.sha256:
-                    raise IOError(f"rollback sha256 verification failed: {snap.rel_path}")
-                restored.append(f"restored:{snap.rel_path}")
-        self.rolled_back = True
-        return {"ok": True, "tx_id": self.tx_id, "restored": restored}
-
-
 def _is_within(root: Path, target: Path) -> bool:
     try:
         target.relative_to(root)
         return True
     except ValueError:
         return False
+
+
+@dataclass
+class RollbackHandle:
+    tx_id: str
+    root: Path
+    snapshots: list[FileSnapshot] = field(default_factory=list)
+    rolled_back: bool = False
+    _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
+
+    def rollback(self) -> dict:
+        """Restore all snapshotted files atomically & symlink-safely with SHA-256 verification."""
+        with self._lock:
+            if self.rolled_back:
+                return {"ok": False, "reason": "already_rolled_back", "tx_id": self.tx_id}
+            restored: list[str] = []
+            for snap in reversed(self.snapshots):
+                link_path = self.root / snap.rel_path
+                # Verify parent chain without resolving the leaf symlink itself!
+                for anc in link_path.parents:
+                    if anc == self.root:
+                        break
+                    if anc.is_symlink():
+                        if not _is_within(self.root, anc.resolve()):
+                            raise PermissionError(f"rollback parent symlink escape blocked: {snap.rel_path}")
+                resolved_parent = link_path.parent.resolve()
+                if not _is_within(self.root, resolved_parent):
+                    raise PermissionError(f"rollback path escape blocked: {snap.rel_path}")
+
+                if not snap.existed:
+                    # Unlink the leaf entry itself (even if replaced by an in-root symlink)
+                    if link_path.is_symlink() or link_path.exists():
+                        if link_path.is_dir() and not link_path.is_symlink():
+                            raise IsADirectoryError(f"cannot unlink directory during rollback: {snap.rel_path}")
+                        link_path.unlink()
+                    restored.append(f"removed:{snap.rel_path}")
+                else:
+                    link_path.parent.mkdir(parents=True, exist_ok=True)
+                    data = snap.content if snap.content is not None else b""
+                    tmp = link_path.parent / f".haris_rb_{self.tx_id}_{secrets.token_hex(4)}"
+                    try:
+                        tmp.write_bytes(data)
+                        if _sha256_bytes(tmp.read_bytes()) != snap.sha256:
+                            raise IOError(f"rollback sha256 verification failed: {snap.rel_path}")
+                        if link_path.is_symlink():
+                            link_path.unlink()
+                        os.replace(tmp, link_path)
+                    except Exception:
+                        if tmp.exists():
+                            try:
+                                tmp.unlink()
+                            except OSError:
+                                pass
+                        raise
+                    if _sha256_bytes(link_path.read_bytes()) != snap.sha256:
+                        raise IOError(f"rollback sha256 verification failed: {snap.rel_path}")
+                    restored.append(f"restored:{snap.rel_path}")
+            self.rolled_back = True
+            return {"ok": True, "tx_id": self.tx_id, "restored": restored}
 
 
 class ReversibleFSHand:
@@ -113,6 +143,8 @@ class ReversibleFSHand:
         resolved = candidate.resolve()
         if not _is_within(self.root, resolved) or resolved == self.root:
             raise PermissionError(f"path traversal escape blocked: {rel_path}")
+        if resolved.exists() and resolved.is_dir():
+            raise IsADirectoryError(f"cannot operate on directory: {rel_path}")
         return resolved, str(resolved.relative_to(self.root))
 
     def _compute_new_bytes(self, op: str, existing: bytes | None, action: dict) -> bytes | None:
@@ -195,7 +227,15 @@ class ReversibleFSHand:
         else:
             target.parent.mkdir(parents=True, exist_ok=True)
             tmp = target.parent / f".haris_tmp_{handle.tx_id}"
-            tmp.write_bytes(new_bytes)
-            os.replace(tmp, target)
+            try:
+                tmp.write_bytes(new_bytes)
+                os.replace(tmp, target)
+            except Exception:
+                if tmp.exists():
+                    try:
+                        tmp.unlink()
+                    except OSError:
+                        pass
+                raise
 
         return report, handle

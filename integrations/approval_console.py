@@ -5,11 +5,12 @@ console that gives humans a real Out-of-Band trust channel separate from
 any AI agent:
   - Displays pending actions with exact Unified Diff preview (from
     ReversibleFSHand.dry_run), risk score, semantic intent, and actor.
-  - Every state-changing endpoint (approve / deny / kill / resume) requires
-    `X-Haris-Operator-Key` (constant-time `hmac.compare_digest`) so neither
-    a compromised agent nor a malicious browser tab (CSRF) can self-approve.
+  - Every sensitive read & state-changing endpoint (`/api/pending`,
+    `/api/receipts`, approve / deny / kill / resume) requires
+    `X-Haris-Operator-Key` (UTF-8 constant-time `hmac.compare_digest`).
+  - Strict loopback `Host` header validation prevents DNS-rebinding attacks.
   - Emits & displays RFC 8032 Ed25519 signed execution receipts.
-  - Zero external CDN assets; strict CSP (`frame-ancestors 'none'`).
+  - Zero external CDN assets; strict per-request nonce CSP (no `unsafe-inline`).
 """
 from __future__ import annotations
 
@@ -21,6 +22,7 @@ import sys
 import threading
 import time
 import urllib.parse
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -32,14 +34,16 @@ from core.engine_compat import CoreGateEngine  # noqa: E402
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 MAX_BODY_BYTES = 65_536
+MAX_PENDING_ITEMS = 500
+MAX_RECEIPT_ITEMS = 1000
 
-_CONSOLE_HTML = """<!doctype html>
+_CONSOLE_HTML_TEMPLATE = """<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <title>Haris ONE — Out-of-Band Guardian Console</title>
-<style>
+<style nonce="__CSP_NONCE__">
   :root { --bg:#0b0f17; --card:#131a26; --border:#243044; --text:#e6edf7; --muted:#8fa1b9; --ok:#22c55e; --warn:#f59e0b; --bad:#ef4444; --accent:#38bdf8; }
   * { box-sizing:border-box; }
   body { margin:0; font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; background:var(--bg); color:var(--text); padding:20px; }
@@ -78,14 +82,14 @@ _CONSOLE_HTML = """<!doctype html>
 <div class="grid">
   <section class="card">
     <h2>Pending Out-of-Band Approvals</h2>
-    <div id="pending-list" class="muted">No pending actions.</div>
+    <div id="pending-list" class="muted">Enter Operator Key to view pending actions.</div>
   </section>
   <section class="card">
     <h2>Signed Ed25519 Execution Receipts</h2>
-    <div id="receipt-list" class="muted">No receipts yet.</div>
+    <div id="receipt-list" class="muted">Enter Operator Key to view signed receipts.</div>
   </section>
 </div>
-<script>
+<script nonce="__CSP_NONCE__">
 const $ = (id) => document.getElementById(id);
 function hdrs() {
   const k = $("opkey").value.trim();
@@ -97,6 +101,7 @@ async function actPending(id, verb) {
 }
 $("btn-kill").onclick = async () => { await fetch("/api/kill", { method: "POST", headers: hdrs(), body: "{}" }); refresh(); };
 $("btn-resume").onclick = async () => { await fetch("/api/resume", { method: "POST", headers: hdrs(), body: "{}" }); refresh(); };
+$("opkey").addEventListener("input", () => refresh());
 
 async function refresh() {
   const st = await (await fetch("/api/status")).json();
@@ -104,47 +109,57 @@ async function refresh() {
   $("status-pill").textContent = st.killed ? "KILLED" : "LIVE";
   $("status-pill").className = "pill " + (st.killed ? "killed" : "live");
 
-  const pend = await (await fetch("/api/pending")).json();
+  const pRes = await fetch("/api/pending", { headers: hdrs() });
   const pBox = $("pending-list");
   pBox.textContent = "";
-  if (!pend.items.length) {
-    pBox.textContent = "No pending actions.";
+  if (pRes.status === 403) {
+    pBox.textContent = "Locked — enter Operator Key above to inspect pending actions.";
   } else {
-    for (const it of pend.items) {
-      const div = document.createElement("div"); div.className = "item";
-      const meta = document.createElement("div");
-      meta.textContent = `[${it.status.toUpperCase()}] actor=${it.actor} | risk=${it.decision.risk} | intent=${it.decision.intent}`;
-      div.appendChild(meta);
-      const act = document.createElement("div"); act.className = "muted";
-      act.textContent = JSON.stringify(it.action);
-      div.appendChild(act);
-      if (it.diff_preview) {
-        const pre = document.createElement("pre"); pre.className = "diff";
-        pre.textContent = it.diff_preview;
-        div.appendChild(pre);
+    const pend = await pRes.json();
+    if (!pend.items.length) {
+      pBox.textContent = "No pending actions.";
+    } else {
+      for (const it of pend.items) {
+        const div = document.createElement("div"); div.className = "item";
+        const meta = document.createElement("div");
+        meta.textContent = `[${it.status.toUpperCase()}] actor=${it.actor} | risk=${it.decision.risk} | intent=${it.decision.intent}`;
+        div.appendChild(meta);
+        const act = document.createElement("div"); act.className = "muted";
+        act.textContent = JSON.stringify(it.action);
+        div.appendChild(act);
+        if (it.diff_preview) {
+          const pre = document.createElement("pre"); pre.className = "diff";
+          pre.textContent = it.diff_preview;
+          div.appendChild(pre);
+        }
+        if (it.status === "pending") {
+          const row = document.createElement("div"); row.className = "row";
+          const bA = document.createElement("button"); bA.className = "approve"; bA.textContent = "Approve";
+          bA.onclick = () => actPending(it.id, "approve");
+          const bD = document.createElement("button"); bD.className = "deny"; bD.textContent = "Deny";
+          bD.onclick = () => actPending(it.id, "deny");
+          row.appendChild(bA); row.appendChild(bD); div.appendChild(row);
+        }
+        pBox.appendChild(div);
       }
-      if (it.status === "pending") {
-        const row = document.createElement("div"); row.className = "row";
-        const bA = document.createElement("button"); bA.className = "approve"; bA.textContent = "Approve";
-        bA.onclick = () => actPending(it.id, "approve");
-        const bD = document.createElement("button"); bD.className = "deny"; bD.textContent = "Deny";
-        bD.onclick = () => actPending(it.id, "deny");
-        row.appendChild(bA); row.appendChild(bD); div.appendChild(row);
-      }
-      pBox.appendChild(div);
     }
   }
 
-  const rcpts = await (await fetch("/api/receipts")).json();
+  const rRes = await fetch("/api/receipts", { headers: hdrs() });
   const rBox = $("receipt-list");
   rBox.textContent = "";
-  if (!rcpts.items.length) {
-    rBox.textContent = "No receipts yet.";
+  if (rRes.status === 403) {
+    rBox.textContent = "Locked — enter Operator Key above to inspect signed receipts.";
   } else {
-    for (const r of rcpts.items.slice().reverse()) {
-      const div = document.createElement("div"); div.className = "item";
-      div.textContent = `${r.decision.toUpperCase()} | actor=${r.actor} | hash=${r.action_hash.slice(0,12)}... | sig=${r.signature.slice(0,12)}...`;
-      rBox.appendChild(div);
+    const rcpts = await rRes.json();
+    if (!rcpts.items.length) {
+      rBox.textContent = "No receipts yet.";
+    } else {
+      for (const r of rcpts.items.slice().reverse()) {
+        const div = document.createElement("div"); div.className = "item";
+        div.textContent = `${r.decision.toUpperCase()} | actor=${r.actor} | hash=${r.action_hash.slice(0,12)}... | sig=${r.signature.slice(0,12)}...`;
+        rBox.appendChild(div);
+      }
     }
   }
 }
@@ -159,17 +174,48 @@ setInterval(refresh, 2500);
 class ApprovalConsoleState:
     """Thread-safe backing state for the Out-of-Band Approval Console."""
 
-    def __init__(self, *, pack: str | None = None, operator_key: str | None = None):
+    def __init__(
+        self,
+        *,
+        pack: str | None = None,
+        operator_key: str | None = None,
+        agent_key: str | None = None,
+    ):
         self.engine = CoreGateEngine(pack=pack, sign_receipts=True)
-        self.operator_key = operator_key or os.environ.get("HARIS_OPERATOR_KEY") or secrets.token_hex(24)
+        raw_key = operator_key if operator_key is not None else (os.environ.get("HARIS_OPERATOR_KEY") or secrets.token_hex(24))
+        self.operator_key = raw_key.strip()
+        if not self.operator_key:
+            raise ValueError("operator_key must not be empty")
+        raw_agent = agent_key if agent_key is not None else os.environ.get("HARIS_AGENT_KEY")
+        self.agent_key = raw_agent.strip() if isinstance(raw_agent, str) and raw_agent.strip() else None
         self._lock = threading.RLock()
         self._pending: dict[str, dict] = {}
-        self._receipts: list[dict] = []
+        self._receipts: deque[dict] = deque(maxlen=MAX_RECEIPT_ITEMS)
 
     def check_operator_key(self, provided: str | None) -> bool:
-        if not provided:
+        if not isinstance(provided, str) or not provided.strip():
             return False
-        return hmac.compare_digest(provided.strip(), self.operator_key)
+        return hmac.compare_digest(
+            provided.strip().encode("utf-8"),
+            self.operator_key.encode("utf-8"),
+        )
+
+    def check_agent_key(self, provided: str | None) -> bool:
+        if self.agent_key is None:
+            return True
+        if not isinstance(provided, str) or not provided.strip():
+            return False
+        return hmac.compare_digest(
+            provided.strip().encode("utf-8"),
+            self.agent_key.encode("utf-8"),
+        )
+
+    def _evict_pending_if_needed(self) -> None:
+        while len(self._pending) >= MAX_PENDING_ITEMS:
+            # Prefer evicting oldest resolved item first, else oldest pending
+            resolved_key = next((k for k, v in self._pending.items() if v["status"] != "pending"), None)
+            victim = resolved_key if resolved_key is not None else next(iter(self._pending))
+            self._pending.pop(victim, None)
 
     def submit_action(self, actor: str, action: dict, *, diff_preview: str = "") -> dict:
         with self._lock:
@@ -177,6 +223,7 @@ class ApprovalConsoleState:
             if "receipt" in dec:
                 self._receipts.append(dec["receipt"])
             if dec.get("verdict") == "needs_approval" and dec.get("approval_token"):
+                self._evict_pending_if_needed()
                 pid = dec["approval_token"]
                 self._pending[pid] = {
                     "id": pid,
@@ -212,16 +259,29 @@ class ApprovalConsoleState:
             return list(self._receipts)
 
 
+def _is_valid_loopback_host_header(host_header: str | None) -> bool:
+    """Reject DNS-rebinding requests with non-loopback Host headers."""
+    if not host_header or any(c.isspace() for c in host_header):
+        return False
+    try:
+        parsed = urllib.parse.urlsplit("//" + host_header)
+        hostname = (parsed.hostname or "").lower()
+    except ValueError:
+        return False
+    return hostname in LOOPBACK_HOSTS
+
+
 def make_console_server(
     host: str = "127.0.0.1",
     port: int = 8766,
     *,
     pack: str | None = None,
     operator_key: str | None = None,
+    agent_key: str | None = None,
 ) -> tuple[ThreadingHTTPServer, ApprovalConsoleState]:
     if host not in LOOPBACK_HOSTS:
         raise ValueError(f"Refusing non-loopback bind host '{host}'. Allowed: {sorted(LOOPBACK_HOSTS)}")
-    state = ApprovalConsoleState(pack=pack, operator_key=operator_key)
+    state = ApprovalConsoleState(pack=pack, operator_key=operator_key, agent_key=agent_key)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
@@ -232,22 +292,54 @@ def make_console_server(
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
 
-        def _send_html(self, html: str) -> None:
+        def _send_html(self) -> None:
+            nonce = secrets.token_urlsafe(16)
+            html = _CONSOLE_HTML_TEMPLATE.replace("__CSP_NONCE__", nonce)
             raw = html.encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Security-Policy", "default-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
+            self.send_header(
+                "Content-Security-Policy",
+                f"default-src 'self'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; frame-ancestors 'none'; base-uri 'none'",
+            )
             self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
 
+        def _check_host(self) -> bool:
+            if not _is_valid_loopback_host_header(self.headers.get("Host")):
+                self._send_json(403, {"ok": False, "verdict": "blocked", "reason": "invalid_host_header"})
+                return False
+            # Muse court (v0.7.0): Host check alone does not stop a
+            # cross-origin browser POST (CSRF) carrying a loopback Host.
+            # A present Origin must itself be loopback; absent Origin
+            # (non-browser agent clients) stays allowed.
+            origin = self.headers.get("Origin")
+            if origin:
+                try:
+                    o_host = (urllib.parse.urlsplit(origin).hostname or "").lower()
+                except ValueError:
+                    o_host = ""
+                if o_host not in LOOPBACK_HOSTS:
+                    self._send_json(403, {"ok": False, "verdict": "blocked", "reason": "invalid_origin_header"})
+                    return False
+            return True
+
         def _read_json(self) -> dict | None:
-            cl = int(self.headers.get("Content-Length", "0") or "0")
+            raw_cl = (self.headers.get("Content-Length") or "0").strip()
+            if not raw_cl.isascii() or not raw_cl.isdigit():
+                return None
+            try:
+                cl = int(raw_cl, 10)
+            except ValueError:
+                return None
             if cl < 0 or cl > MAX_BODY_BYTES:
                 return None
             raw = self.rfile.read(cl) if cl else b"{}"
@@ -257,27 +349,12 @@ def make_console_server(
             except Exception:
                 return None
 
-        def _host_ok(self) -> bool:
-            # Muse court (v0.6.0): loopback bind alone does not stop DNS
-            # rebinding — a hostile site resolving to 127.0.0.1 could read
-            # pending diffs/receipts. Reject non-loopback Host/Origin.
-            host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]").lower()
-            if host not in LOOPBACK_HOSTS:
-                return False
-            origin = self.headers.get("Origin")
-            if origin:
-                oh = (urllib.parse.urlsplit(origin).hostname or "").lower()
-                if oh not in LOOPBACK_HOSTS:
-                    return False
-            return True
-
         def do_GET(self) -> None:
-            if not self._host_ok():
-                self._send_json(403, {"error": "forbidden_host"})
+            if not self._check_host():
                 return
             path = urllib.parse.urlsplit(self.path).path
             if path == "/":
-                self._send_html(_CONSOLE_HTML)
+                self._send_html()
                 return
             if path == "/api/status":
                 self._send_json(200, {
@@ -288,17 +365,19 @@ def make_console_server(
                     "receipt_count": len(state.list_receipts()),
                 })
                 return
-            if path == "/api/pending":
-                self._send_json(200, {"items": state.list_pending()})
-                return
-            if path == "/api/receipts":
-                self._send_json(200, {"items": state.list_receipts()})
+            if path in ("/api/pending", "/api/receipts"):
+                if not state.check_operator_key(self.headers.get("X-Haris-Operator-Key")):
+                    self._send_json(403, {"ok": False, "verdict": "blocked", "reason": "invalid_or_missing_operator_key"})
+                    return
+                if path == "/api/pending":
+                    self._send_json(200, {"items": state.list_pending()})
+                else:
+                    self._send_json(200, {"items": state.list_receipts()})
                 return
             self._send_json(404, {"error": "not_found"})
 
         def do_POST(self) -> None:
-            if not self._host_ok():
-                self._send_json(403, {"error": "forbidden_host"})
+            if not self._check_host():
                 return
             path = urllib.parse.urlsplit(self.path).path
             body = self._read_json()
@@ -307,12 +386,19 @@ def make_console_server(
                 return
 
             if path == "/api/submit":
-                actor = str(self.headers.get("X-Haris-Actor", body.get("actor", "agent")))
+                if not state.check_agent_key(self.headers.get("X-Haris-Agent-Key")):
+                    self._send_json(403, {"ok": False, "verdict": "blocked", "reason": "invalid_or_missing_agent_key"})
+                    return
+                actor = body.get("actor", "agent")
+                diff_preview = body.get("diff_preview", "")
                 action = body.get("action")
+                if not isinstance(actor, str) or not actor.strip() or not isinstance(diff_preview, str):
+                    self._send_json(400, {"verdict": "blocked", "reason": "invalid_submit_field_types"})
+                    return
                 if not isinstance(action, dict):
                     self._send_json(400, {"verdict": "blocked", "reason": "missing_action_dict"})
                     return
-                res = state.submit_action(actor, action, diff_preview=str(body.get("diff_preview", "")))
+                res = state.submit_action(actor.strip(), action, diff_preview=diff_preview)
                 self._send_json(200, res)
                 return
 

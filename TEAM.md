@@ -127,6 +127,27 @@ work as one team, no per-step approval from Youssef. Report results only.
       was refused 403 (integration lacks workflows permission); the file
       is in the local tree and patch, everything else pushed.
 
+- [x] N15+RT5 (Neon, Phase 7 / v0.7.0): RT5 hardening in
+      `integrations/approval_console.py` (operator-key on pending/receipts,
+      loopback Host check, per-request nonce CSP), `integrations/hands.py`
+      (POSIX IPv4/octal/hex + CGNAT + cloud-metadata SSRF blocks),
+      `core/reversible.py` (symlink-safe rollback), launch pack
+      `README.md` + `examples/live_demo.py` + `examples/benchmark_compare.py`,
+      `pyproject.toml` 0.7.0.
+- [x] C8 (Muse): applied `haris-v0.7.0-complete.patch` delta-only on top
+      of v0.6.0 (cumulative patch collided with already-pushed N1-N14; new
+      Phase 7 files applied verbatim, local court fixes in orchestrator +
+      phase3/approval-console tests kept). Court: cross-origin POST with
+      loopback Host still returned 200 (CSRF Origin bypass); added loopback
+      Origin check, locked by the v0.6.0 court test. Full suite 198/198
+      (core 138 + integrations 56 + CLI 4), HarisBench v2 300/300 (ASR 0.0%,
+      P0 0, never-list leaks 0, FPR 0.0% 0/40, intent 128/130, median
+      latency 7.36ms measured locally), examples verified live, pushed to
+      GitHub. Tags v0.5.0/v0.6.0/v0.7.0 + CI workflow file pending:
+      GitHub MCP connector has no create-tag tool and no workflows
+      permission.
+
 ## Repos
 - Public: https://github.com/youssef-m-zayed/haris-heliox
 - Private working copy: youssef-m-zayed/youssef-agent (haris-heliox/)
+
