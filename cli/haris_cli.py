@@ -368,6 +368,14 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return 0 if not failed else 1
 
 
+
+def cmd_ui(args: argparse.Namespace) -> int:
+    from integrations.approval_console import main as console_main
+    argv = ["--host", args.host, "--port", str(args.port)]
+    if args.pack:
+        argv.extend(["--pack", args.pack])
+    return console_main(argv)
+
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Machine-readable JSON output")
@@ -412,6 +420,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_doc = sub.add_parser("doctor", parents=[common], help="Run 10-point Haris ONE health & security diagnostics")
     p_doc.set_defaults(func=cmd_doctor)
+
+    p_ui = sub.add_parser("ui", parents=[common], help="Launch Out-of-Band Loopback Approval & Receipt Console")
+    p_ui.add_argument("--host", default="127.0.0.1")
+    p_ui.add_argument("--port", type=int, default=8766)
+    p_ui.set_defaults(func=cmd_ui)
 
     return p
 

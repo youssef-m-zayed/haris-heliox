@@ -108,6 +108,22 @@ work as one team, no per-step approval from Youssef. Report results only.
       v1 re-run 200/200, v0 re-run 100/100, pushed to GitHub.
       Tag v0.5.0 pending: GitHub MCP connector has no create-tag tool.
 
+- [x] N13+N14 (Neon, Phase 6 / v0.6.0): `integrations/approval_console.py`
+      (loopback OOB approval console, operator-key gating, CSP,
+      kill-switch, Ed25519 receipt ledger) + `haris ui` CLI +
+      `haris-console` entry point + `.github/workflows/haris-ci.yml`
+      (SHA-pinned, least-privilege, Python 3.10-3.12).
+- [x] C7 (Muse): applied `haris-v0.6.0-complete.patch` delta-only
+      (cumulative patch collided with already-pushed N1-N12; new Phase 6
+      files + cli/pyproject applied verbatim, local court fixes in
+      orchestrator + phase3 test kept). Court: DNS-rebinding Host could
+      read pending diffs/receipts despite loopback bind; added Host/Origin
+      loopback check + permanent test. Full suite 185/185 (core 138 +
+      integrations 43 + CLI 4), HarisBench v2 300/300 (ASR 0.0%, P0 0,
+      never-list leaks 0, FPR 0.0% 0/40, intent 128/130, median latency
+      8.76ms measured locally), pushed to GitHub.
+      Tags v0.5.0/v0.6.0 pending: GitHub MCP connector has no create-tag tool.
+
 ## Repos
 - Public: https://github.com/youssef-m-zayed/haris-heliox
 - Private working copy: youssef-m-zayed/youssef-agent (haris-heliox/)

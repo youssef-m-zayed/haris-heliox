@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "haris-one"
-version = "0.5.0"
+version = "0.6.0"
 description = "Haris ONE — Unified Brain + Verifiable Hand + Deterministic Guardian runtime for AI agents (pure Python stdlib, fail-closed, Ed25519 receipts)."
 readme = "TEAM.md"
 license = {text = "MIT"}
@@ -33,6 +33,7 @@ Repository = "https://github.com/youssef-m-zayed/haris-heliox"
 haris = "cli.haris_cli:main"
 haris-daemon = "integrations.haris_daemon:main"
 haris-mcp = "integrations.mcp_server:main"
+haris-console = "integrations.approval_console:main"
 
 [tool.setuptools.packages.find]
 include = ["core*", "integrations*", "cli*", "bench*"]
