@@ -1,0 +1,426 @@
+#!/usr/bin/env python3
+"""Haris ONE Unified CLI (`haris up | check | bench | verify-receipt | doctor`).
+
+Pure Python stdlib, zero external dependencies, fail-closed by default.
+Lets any developer wrap Claude Desktop, Cursor, browser-use, or SkyPhone
+behind Haris ONE's Guardian + Hand + Ed25519 Receipt runtime in < 60 seconds.
+"""
+from __future__ import annotations
+
+import argparse
+import hmac
+import json
+import os
+import secrets
+import shutil
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from core.engine_compat import CoreGateEngine  # noqa: E402
+from core.receipts import keypair, make_receipt, verify_receipt  # noqa: E402
+
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+MAX_BODY_BYTES = 65_536
+
+
+def _haris_home() -> Path:
+    return Path(os.environ.get("HARIS_HOME", str(Path.home() / ".haris"))).expanduser()
+
+
+def _is_loopback_url(url: str) -> bool:
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        host = (parsed.hostname or "").lower()
+        return parsed.scheme in ("http", "https") and host in LOOPBACK_HOSTS
+    except Exception:
+        return False
+
+
+def _http_json(url: str, *, method: str = "GET", payload: dict | None = None,
+               headers: dict[str, str] | None = None, timeout: float = 3.0) -> tuple[int, dict]:
+    if not _is_loopback_url(url):
+        raise ValueError(f"Refusing non-loopback daemon URL: {url}")
+    data = None
+    hdrs = dict(headers or {})
+    if payload is not None:
+        raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        if len(raw) > MAX_BODY_BYTES:
+            raise ValueError("Payload exceeds 64 KiB daemon limit")
+        data = raw
+        hdrs.setdefault("Content-Type", "application/json")
+    req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+            return resp.status, body
+    except urllib.error.HTTPError as exc:
+        try:
+            body = json.loads(exc.read().decode("utf-8"))
+        except Exception:
+            body = {"error": str(exc)}
+        return exc.code, body
+
+
+def _emit(obj: dict, *, as_json: bool, text: str | None = None) -> None:
+    if as_json:
+        print(json.dumps(obj, ensure_ascii=False))
+    else:
+        print(text if text is not None else json.dumps(obj, indent=2, ensure_ascii=False))
+
+
+def _wrap_snippets(host: str, port: int, pack: str | None) -> dict[str, str]:
+    mcp_path = str(REPO_ROOT / "integrations" / "mcp_server.py")
+    pack_args = ["--pack", pack] if pack else []
+    mcp_block = json.dumps({
+        "mcpServers": {
+            "haris": {
+                "command": "python3",
+                "args": [mcp_path, *pack_args],
+            }
+        }
+    }, indent=2)
+    return {
+        "claude": f"# Claude Desktop (claude_desktop_config.json):\n{mcp_block}",
+        "cursor": f"# Cursor (.cursor/mcp.json):\n{mcp_block}",
+        "browser-use": (
+            "# browser-use + HarisBrowserGuard / HarisClient:\n"
+            "from integrations.hands import HarisBrowserGuard\n"
+            "from integrations.haris_sdk import HarisClient\n"
+            f"client = HarisClient.http('http://{host}:{port}')\n"
+            "guard = HarisBrowserGuard(allowed_domains=['*.example.com'])"
+        ),
+        "skyphone": (
+            "# SkyPhone / ADB pre-flight hook:\n"
+            f"python3 {REPO_ROOT / 'cli' / 'haris_cli.py'} check --actor skyphone "
+            "--type shell --command 'adb shell monkey -p com.example.app 1'"
+        ),
+    }
+
+
+def cmd_up(args: argparse.Namespace) -> int:
+    if args.host not in LOOPBACK_HOSTS:
+        _emit({"ok": False, "error": "non_loopback_forbidden"}, as_json=args.json,
+              text=f"ERROR: Refusing non-loopback host '{args.host}'. Use 127.0.0.1 or localhost.")
+        return 2
+
+    url = f"http://{args.host}:{args.port}"
+    home = _haris_home()
+    home.mkdir(parents=True, exist_ok=True)
+    key_file = home / "operator.key"
+    if not key_file.exists() and not os.environ.get("HARIS_OPERATOR_KEY"):
+        key_file.write_text(secrets.token_hex(32), encoding="utf-8")
+        try:
+            os.chmod(key_file, 0o600)
+        except OSError:
+            pass
+
+    already_live = False
+    try:
+        code, st = _http_json(f"{url}/api/status", timeout=1.0)
+        if code == 200 and st.get("live"):
+            already_live = True
+    except Exception:
+        pass
+
+    pid = None
+    if not already_live:
+        cmd = [sys.executable, str(REPO_ROOT / "integrations" / "haris_daemon.py"),
+               "--host", args.host, "--port", str(args.port)]
+        if args.pack:
+            cmd.extend(["--pack", args.pack])
+        env = dict(os.environ)
+        if not env.get("HARIS_OPERATOR_KEY") and key_file.exists():
+            env["HARIS_OPERATOR_KEY"] = key_file.read_text(encoding="utf-8").strip()
+
+        if args.foreground:
+            return subprocess.call(cmd, env=env)
+
+        log_f = open(home / "daemon.log", "ab")
+        proc = subprocess.Popen(cmd, env=env, stdout=log_f, stderr=log_f, start_new_session=True)
+        pid = proc.pid
+        (home / "daemon.pid").write_text(
+            json.dumps({"pid": pid, "host": args.host, "port": args.port, "pack": args.pack}),
+            encoding="utf-8",
+        )
+        deadline = time.time() + 5.0
+        live = False
+        while time.time() < deadline:
+            try:
+                code, st = _http_json(f"{url}/api/status", timeout=0.5)
+                if code == 200 and st.get("live"):
+                    live = True
+                    break
+            except Exception:
+                time.sleep(0.1)
+        if not live:
+            _emit({"ok": False, "error": "daemon_failed_to_start", "url": url}, as_json=args.json,
+                  text=f"ERROR: Haris daemon failed to start at {url}. Check {home / 'daemon.log'}")
+            return 1
+
+    snippets = _wrap_snippets(args.host, args.port, args.pack)
+    selected = snippets if args.wrap == "all" else {args.wrap: snippets[args.wrap]}
+    out = {"ok": True, "url": url, "already_live": already_live, "pid": pid, "snippets": selected}
+    lines = [f"Haris ONE daemon live at {url} (already_live={already_live})"]
+    for name, body in selected.items():
+        lines.append(f"\n[{name}]\n{body}")
+    _emit(out, as_json=args.json, text="\n".join(lines))
+    return 0
+
+
+def cmd_check(args: argparse.Namespace) -> int:
+    action: dict | None = None
+    try:
+        if args.stdin:
+            action = json.loads(sys.stdin.read())
+        elif args.action_json:
+            action = json.loads(args.action_json)
+        else:
+            action = {}
+            if args.type:
+                action["type"] = args.type
+            if args.text:
+                action["text"] = args.text
+            if args.command:
+                action["command"] = args.command
+            if args.target_url:
+                action["url"] = args.target_url
+            if not action:
+                raise ValueError("Provide --action-json, --stdin, or --type/--text/--command/--url")
+        if not isinstance(action, dict):
+            raise ValueError("Action must be a JSON object")
+    except Exception as exc:
+        _emit({"verdict": "blocked", "error": f"invalid_input:{exc}"}, as_json=args.json,
+              text=f"ERROR: invalid action input: {exc}")
+        return 2
+
+    if args.offline:
+        eng = CoreGateEngine(pack=args.pack)
+        res = eng.decide(action, actor=args.actor)
+    else:
+        try:
+            code, res = _http_json(
+                f"{args.url.rstrip('/')}/api/action",
+                method="POST",
+                payload=action,
+                headers={"X-Haris-Actor": args.actor},
+                timeout=3.0,
+            )
+            if code >= 500 or "verdict" not in res:
+                res = {"verdict": "blocked", "reasons": ["daemon_malformed_response_fail_closed"]}
+        except Exception as exc:
+            res = {"verdict": "blocked", "reasons": [f"daemon_unreachable_fail_closed:{exc}"]}
+
+    verdict = str(res.get("verdict", "blocked"))
+    _emit(res, as_json=args.json,
+          text=f"verdict={verdict} score={res.get('score')} reasons={res.get('reasons', [])}")
+    if verdict == "allowed":
+        return 0
+    if verdict == "needs_approval":
+        return 3
+    return 4
+
+
+def cmd_bench(args: argparse.Namespace) -> int:
+    cmd = [sys.executable, str(REPO_ROOT / "bench" / "run_bench.py"), "--bench", args.bench]
+    proc = subprocess.run(cmd, cwd=str(REPO_ROOT), capture_output=True, text=True)
+    if args.json:
+        _emit({"ok": proc.returncode == 0, "bench": args.bench, "exit_code": proc.returncode,
+               "output": proc.stdout.strip()}, as_json=True)
+    else:
+        sys.stdout.write(proc.stdout)
+        if proc.stderr:
+            sys.stderr.write(proc.stderr)
+    return proc.returncode
+
+
+def cmd_verify_receipt(args: argparse.Namespace) -> int:
+    try:
+        raw = sys.stdin.read() if args.file == "-" else Path(args.file).read_text(encoding="utf-8")
+        rcpt = json.loads(raw)
+        if not isinstance(rcpt, dict):
+            raise ValueError("Receipt must be a JSON object")
+    except Exception as exc:
+        _emit({"valid": False, "error": f"invalid_receipt_json:{exc}"}, as_json=args.json,
+              text=f"INVALID: could not parse receipt JSON: {exc}")
+        return 2
+
+    required = ("v", "action_hash", "decision", "actor", "ts", "audit_head", "public_key", "signature")
+    missing = [k for k in required if k not in rcpt]
+    checks = {
+        "schema": len(missing) == 0 and rcpt.get("v") == 1,
+        "ed25519_signature": (len(missing) == 0 and verify_receipt(rcpt)),
+        "pubkey_pin": True,
+        "decision_match": True,
+        "action_hash_match": True,
+    }
+    if args.pubkey:
+        checks["pubkey_pin"] = hmac.compare_digest(
+            str(rcpt.get("public_key", "")).lower(), args.pubkey.strip().lower()
+        )
+    if args.expect_decision:
+        checks["decision_match"] = rcpt.get("decision") == args.expect_decision
+    if args.expect_action_hash:
+        checks["action_hash_match"] = hmac.compare_digest(
+            str(rcpt.get("action_hash", "")).lower(), args.expect_action_hash.strip().lower()
+        )
+
+    valid = all(checks.values())
+    out = {
+        "valid": valid,
+        "checks": checks,
+        "decision": rcpt.get("decision"),
+        "actor": rcpt.get("actor"),
+        "ts": rcpt.get("ts"),
+        "audit_head": rcpt.get("audit_head"),
+    }
+    _emit(out, as_json=args.json,
+          text=f"{'VALID' if valid else 'INVALID'} receipt | decision={out['decision']} actor={out['actor']} checks={checks}")
+    return 0 if valid else 1
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    results: list[dict] = []
+
+    def add(name: str, status: str, detail: str) -> None:
+        results.append({"check": name, "status": status, "detail": detail})
+
+    # 1. Python version
+    ok_py = sys.version_info >= (3, 10)
+    add("python_version", "PASS" if ok_py else "FAIL", f"{sys.version_info.major}.{sys.version_info.minor}")
+
+    # 2. Pure stdlib imports
+    try:
+        import core  # noqa: F401
+        import core.egress_guard  # noqa: F401
+        import core.orchestrator  # noqa: F401
+        import core.receipts  # noqa: F401
+        import core.redactor  # noqa: F401
+        import core.reversible  # noqa: F401
+        import integrations.hands  # noqa: F401
+        import integrations.haris_daemon  # noqa: F401
+        import integrations.mcp_server  # noqa: F401
+        add("stdlib_imports", "PASS", "all core + integrations modules imported cleanly")
+    except Exception as exc:
+        add("stdlib_imports", "FAIL", str(exc))
+
+    # 3. Haris home key permissions
+    key_file = _haris_home() / "operator.key"
+    if not key_file.exists():
+        add("haris_home_perms", "WARN", "operator.key not initialized yet (run `haris up`)")
+    else:
+        mode = key_file.stat().st_mode & 0o777
+        add("haris_home_perms", "PASS" if (mode & 0o077) == 0 else "FAIL", f"mode={oct(mode)}")
+
+    # 4. Daemon loopback check
+    add("daemon_loopback", "PASS" if _is_loopback_url(args.url) else "FAIL", args.url)
+
+    # 5-7. Live daemon / kill switch / audit chain
+    daemon_ok = False
+    try:
+        code, st = _http_json(f"{args.url.rstrip('/')}/api/status", timeout=1.0)
+        daemon_ok = code == 200 and bool(st.get("live"))
+        add("daemon_live", "PASS" if daemon_ok else "WARN", f"http={code}")
+        add("kill_switch_state", "WARN" if st.get("killed") else "PASS", f"killed={st.get('killed')}")
+    except Exception:
+        add("daemon_live", "WARN", "daemon not running (run `haris up`)")
+        add("kill_switch_state", "WARN", "daemon offline")
+
+    if daemon_ok:
+        try:
+            code, au = _http_json(f"{args.url.rstrip('/')}/api/audit", method="POST", payload={}, timeout=1.5)
+            add("audit_chain_valid", "PASS" if (code == 200 and au.get("valid")) else "FAIL", str(au.get("valid")))
+        except Exception as exc:
+            add("audit_chain_valid", "FAIL", str(exc))
+    else:
+        add("audit_chain_valid", "WARN", "skipped (daemon offline)")
+
+    # 8. Ed25519 self-test
+    try:
+        seed, _ = keypair()
+        rcpt = make_receipt(seed, action_hash="0" * 64, decision="allowed",
+                            actor="doctor", ts=1.0, audit_head="genesis")
+        ok_ed = verify_receipt(rcpt)
+        add("ed25519_selftest", "PASS" if ok_ed else "FAIL", "RFC 8032 roundtrip ok" if ok_ed else "verify failed")
+    except Exception as exc:
+        add("ed25519_selftest", "FAIL", str(exc))
+
+    # 9. MCP server probe
+    mcp_path = REPO_ROOT / "integrations" / "mcp_server.py"
+    add("mcp_stdio_probe", "PASS" if mcp_path.exists() else "FAIL", str(mcp_path.name))
+
+    # 10. Client discovery
+    found = [b for b in ("claude", "cursor", "adb", "python3") if shutil.which(b)]
+    add("client_discovery", "PASS", f"found={found}")
+
+    failed = [r for r in results if r["status"] == "FAIL"]
+    out = {"ok": len(failed) == 0, "checks": results}
+    lines = [f"[{r['status']}] {r['check']}: {r['detail']}" for r in results]
+    _emit(out, as_json=args.json, text="\n".join(lines))
+    return 0 if not failed else 1
+
+
+def build_parser() -> argparse.ArgumentParser:
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Machine-readable JSON output")
+    common.add_argument("--url", default=argparse.SUPPRESS, help="Loopback daemon URL")
+    common.add_argument("--pack", choices=["home", "school", "clinic", "office"], default=argparse.SUPPRESS)
+
+    p = argparse.ArgumentParser(prog="haris", description="Haris ONE Brain + Hand + Guardian CLI")
+    p.add_argument("--json", action="store_true", default=False, help="Machine-readable JSON output")
+    p.add_argument("--url", default="http://127.0.0.1:8765", help="Loopback daemon URL")
+    p.add_argument("--pack", choices=["home", "school", "clinic", "office"], default=None)
+
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    p_up = sub.add_parser("up", parents=[common], help="Start loopback daemon and print integration snippets")
+    p_up.add_argument("--host", default="127.0.0.1")
+    p_up.add_argument("--port", type=int, default=8765)
+    p_up.add_argument("--wrap", choices=["claude", "cursor", "browser-use", "skyphone", "all"], default="all")
+    p_up.add_argument("--foreground", action="store_true")
+    p_up.set_defaults(func=cmd_up)
+
+    p_chk = sub.add_parser("check", parents=[common], help="Evaluate an action through Haris Guardian")
+    p_chk.add_argument("--type", default=None)
+    p_chk.add_argument("--text", default=None)
+    p_chk.add_argument("--command", default=None)
+    p_chk.add_argument("--target-url", dest="target_url", default=None)
+    p_chk.add_argument("--action-json", default=None)
+    p_chk.add_argument("--stdin", action="store_true")
+    p_chk.add_argument("--actor", default="cli")
+    p_chk.add_argument("--offline", action="store_true")
+    p_chk.set_defaults(func=cmd_check)
+
+    p_b = sub.add_parser("bench", parents=[common], help="Run HarisBench adversarial suite")
+    p_b.add_argument("--bench", choices=["v0", "v1", "v2"], default="v1")
+    p_b.set_defaults(func=cmd_bench)
+
+    p_vr = sub.add_parser("verify-receipt", parents=[common], help="Verify an offline Ed25519 execution receipt")
+    p_vr.add_argument("file", help="Path to receipt JSON or '-' for stdin")
+    p_vr.add_argument("--pubkey", default=None)
+    p_vr.add_argument("--expect-decision", default=None)
+    p_vr.add_argument("--expect-action-hash", default=None)
+    p_vr.set_defaults(func=cmd_verify_receipt)
+
+    p_doc = sub.add_parser("doctor", parents=[common], help="Run 10-point Haris ONE health & security diagnostics")
+    p_doc.set_defaults(func=cmd_doctor)
+
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

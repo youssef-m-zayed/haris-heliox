@@ -74,6 +74,22 @@ work as one team, no per-step approval from Youssef. Report results only.
       measured locally), v0 re-run 100/100, pushed to GitHub.
       Known redactor limit: spaced/base64-split secrets are not scrubbed.
 
+- [x] N8+N9+N10+CLI+RT4 (Neon, Phase 4 Global Product Hardening):
+      `integrations/hands.py` (browser/ADB/MCP guards), `core/reversible.py`
+      (dry-run + SHA-256 rollback), `core/egress_guard.py` (split-chunk /
+      encoded secret egress), `cli/haris_cli.py` (up|check|bench|
+      verify-receipt|doctor), RT4 15 bypasses locked in
+      `core/tests/test_redteam_round4.py`.
+- [x] C5 (Muse): applied `haris-phase4-complete.patch` delta-only
+      (cumulative patch collided with already-pushed N1-N7; new Phase 4
+      files + newer orchestrator/redactor + gate SSRF/ADB wiring applied,
+      local court test kept). Court: new orchestrator redacted Hand
+      exception messages but still propagated the exception to the Brain;
+      re-applied Phase 3 fail-closed redacted outcome. Full suite
+      180/180 (core 137 + integrations 39 + CLI 4), HarisBench v1
+      200/200 (ASR 0.0%, P0 0, FPR 0.0%, intent 128/130, median latency
+      9.41ms measured locally), v0 re-run 100/100, pushed to GitHub.
+
 ## Repos
 - Public: https://github.com/youssef-m-zayed/haris-heliox
 - Private working copy: youssef-m-zayed/youssef-agent (haris-heliox/)

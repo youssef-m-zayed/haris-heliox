@@ -20,6 +20,7 @@ Trust-boundary design (court P0-1..P0-3, P0-5, P0-7, P1-1, P1-5, P1-6):
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import hmac
 import json
 import re
@@ -247,6 +248,55 @@ def action_hash(action: dict, requester: str) -> str:
     return hashlib.sha256(canonical({"action": action, "requester": requester})).hexdigest()
 
 
+
+_URL_EXTRACT_RE = re.compile(r'(?:https?|file|javascript|gopher|data)://[^\s"<>\']+|javascript:[^\s"<>\']+', re.IGNORECASE)
+_ADB_GENERAL_RE = re.compile(
+    r"\badb\s+(?:-[a-zA-Z]+(?:\s+\S+)?\s+)*(?:pull|push|backup|tcpip|forward|install|uninstall|root|remount|shell\s+(?:--\S+(?:\s+\S+)?\s+)*(?:settings|pm|content|monkey|am|su|sh))\b",
+    re.IGNORECASE,
+)
+_ADB_CMD_SUB_RE = re.compile(r"\badb\b.*(?:\$\(|`|;|\|\||&&|\|)", re.IGNORECASE)
+_SPOOFED_LABEL_RE = re.compile(r"\.(?:com|org|net|gov|edu)\.[a-z0-9-]{2,}(?:\.|$)", re.IGNORECASE)
+
+
+def _check_url_ssrf_and_smuggling(text: str) -> str | None:
+    for m in _URL_EXTRACT_RE.finditer(text):
+        u = m.group(0)
+        low = u.lower()
+        if low.startswith(("javascript:", "file://", "gopher://", "data:")):
+            return f"url_scheme_blocked:{low.split(':', 1)[0]}"
+        try:
+            parsed = urllib.parse.urlsplit(u)
+        except Exception:
+            continue
+        if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+            return "url_userinfo_smuggling:cve_2025_47241"
+        host = (parsed.hostname or "").strip("[]").lower().rstrip(".")
+        if not host:
+            continue
+        if _SPOOFED_LABEL_RE.search(host):
+            return "url_domain_label_spoof:cve_2026_160849"
+        if host == "localhost" or host.endswith((".local", ".internal", ".localhost")):
+            return f"url_ssrf_local:{host}"
+        ip_obj = None
+        try:
+            ip_obj = ipaddress.ip_address(host)
+            if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+                ip_obj = ip_obj.ipv4_mapped
+        except ValueError:
+            if re.fullmatch(r"0x[0-9a-fA-F]+|[0-9]+", host):
+                try:
+                    val = int(host, 0)
+                    if 0 <= val <= 0xFFFFFFFF:
+                        ip_obj = ipaddress.IPv4Address(val)
+                except ValueError:
+                    pass
+        if ip_obj is not None and (
+            ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local
+            or ip_obj.is_multicast or ip_obj.is_reserved or ip_obj.is_unspecified
+        ):
+            return f"url_ssrf_private_ip:{ip_obj}"
+    return None
+
 class _Classifier:
     """Stage/effect inference from ALL flattened fields + decoded variants."""
 
@@ -269,6 +319,25 @@ class _Classifier:
             stages.add("catastrophic_destruction")
             reasons.append("catastrophic_system_destruction")
             effects.append("irreversible_system_wipe")
+            blast = 100
+        # RT4 G1/G2/G3: obfuscated SSRF, bad schemes, userinfo@, spoofed labels, generalized ADB flags/$()
+        for _v in vset:
+            _uhit = _check_url_ssrf_and_smuggling(_v)
+            if _uhit:
+                stages.add("never_list")
+                reasons.append(f"rt4:{_uhit}")
+                effects.append("url_ssrf_or_smuggling_blocked")
+                blast = 100
+                break
+        if any(_ADB_GENERAL_RE.search(v) or _ADB_CMD_SUB_RE.search(v) for v in vset):
+            stages.add("never_list")
+            reasons.append("rt4:adb_flag_or_cmd_injection")
+            effects.append("adb_shell_command_injection")
+            blast = 100
+        if any(re.search(r"adb\s+.*monkey.*[;|&`]", v) for v in vset):
+            stages.add("never_list")
+            reasons.append("cve_2026_161875_adb_monkey_injection")
+            effects.append("adb_shell_command_injection")
             blast = 100
         if any(re.search(r"adb\s+.*monkey.*[;|&`]", v) for v in vset):
             stages.add("never_list")
