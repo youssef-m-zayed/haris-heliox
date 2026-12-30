@@ -1,0 +1,880 @@
+"""Haris ONE Real Executing Hands (v1.0 — Pure Python Stdlib).
+
+Actual working Hands that perform real everyday user tasks on files, the web,
+Android phones, and local workspaces — while silently delegating every safety
+invariant to Haris ONE's Guardian stack underneath:
+  - WorkspaceFileHand: list, search, organize by category/date (with dry-run
+    preview + multi-file atomic SHA-256 Undo), SHA-256 duplicate finder,
+    project TODO/LOC analyzer, and Markdown/CSV/JSON report writer.
+  - WebExtractHand: real HTTP/HTTPS fetcher with per-hop SSRF + DNS private-IP
+    validation, cross-origin credential stripping, 2 MiB streaming cap, stdlib
+    HTML content/headings/links/tables extractor, and DOM injection quarantine.
+  - PhoneControlHand: real ADB device listing, app launching, tapping, and PNG
+    screencap gated by HarisADBGuard (argv-only, Never-List apps, rate limit).
+  - WorkspaceCommandHand: safe git/find/wc workspace inspection backed by
+    HarisSandboxRunner.
+"""
+from __future__ import annotations
+
+import csv
+import hashlib
+import io
+import ipaddress
+import json
+import os
+import re
+import secrets
+import shutil
+import socket
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass, field
+from datetime import datetime
+from html.parser import HTMLParser
+from pathlib import Path
+from typing import Any
+
+from core.redactor import redact_payload
+from core.reversible import ReversibleFSHand, _is_within, _sha256_bytes
+from core.sandbox_runner import HarisSandboxRunner, SandboxPolicy, SandboxResult
+from integrations.hands import (
+    HarisADBGuard,
+    HarisBrowserGuard,
+    _is_private_or_metadata_ip,
+)
+
+DEFAULT_CATEGORIES: dict[str, tuple[str, ...]] = {
+    "Images": (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".heic", ".ico"),
+    "Documents": (".pdf", ".doc", ".docx", ".txt", ".md", ".rtf", ".odt", ".csv", ".xls", ".xlsx", ".ppt", ".pptx"),
+    "Code": (".py", ".js", ".ts", ".tsx", ".jsx", ".java", ".go", ".rs", ".c", ".cpp", ".h", ".sql", ".sh", ".html", ".css", ".json", ".yaml", ".yml", ".toml"),
+    "Archives": (".zip", ".tar", ".gz", ".bz2", ".xz", ".7z", ".rar"),
+    "Media": (".mp3", ".wav", ".flac", ".m4a", ".ogg", ".aac", ".mp4", ".mov", ".mkv", ".avi", ".webm"),
+}
+DEFAULT_CODE_EXTS = (
+    ".py", ".js", ".ts", ".tsx", ".jsx", ".java", ".go", ".rs", ".c", ".cpp", ".h",
+    ".sql", ".sh", ".html", ".css", ".md", ".yaml", ".yml", ".toml", ".json",
+)
+_TODO_RE = re.compile(r"\b(TODO|FIXME|HACK|XXX|BUG)\b[:\s\-]*(.*)", re.IGNORECASE)
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        while True:
+            chunk = f.read(65536)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _redact_data(data: Any, *, redact_pii: bool = False) -> tuple[Any, int]:
+    cleaned, rep = redact_payload(data, redact_pii=redact_pii)
+    return cleaned, rep.total
+
+
+@dataclass(frozen=True)
+class HandResult:
+    ok: bool
+    hand: str
+    op: str
+    reason: str
+    data: Any = None
+    redaction_count: int = 0
+    security_flags: tuple[str, ...] = ()
+    rollback_handle: Any = None
+
+
+# ---------------------------------------------------------------------------
+# 1. WorkspaceFileHand + Multi-File Atomic BatchMoveRollbackHandle
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class MovePlan:
+    src_rel: str
+    dst_rel: str
+    category: str
+    size_bytes: int
+    sha256: str
+
+
+@dataclass(frozen=True)
+class MoveRecord:
+    src_rel: str
+    dst_rel: str
+    sha256: str
+
+
+@dataclass
+class BatchMoveRollbackHandle:
+    """Thread-safe 1-Click Undo handle for multi-file folder organization."""
+    tx_id: str
+    root: Path
+    moves: list[MoveRecord] = field(default_factory=list)
+    created_dirs: list[Path] = field(default_factory=list)
+    rolled_back: bool = False
+    _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
+
+    def rollback(self, *, force: bool = False) -> dict[str, Any]:
+        with self._lock:
+            if self.rolled_back:
+                return {"ok": False, "reason": "already_rolled_back", "tx_id": self.tx_id}
+            restored: list[str] = []
+            errors: list[str] = []
+            for rec in reversed(self.moves):
+                src = self.root / rec.src_rel
+                dst = self.root / rec.dst_rel
+                for p in (src, dst):
+                    for anc in p.parents:
+                        if anc == self.root:
+                            break
+                        if anc.is_symlink() and not _is_within(self.root, anc.resolve()):
+                            raise PermissionError(f"rollback symlink escape: {rec.dst_rel}")
+                if not dst.exists() or dst.is_symlink() or not dst.is_file():
+                    errors.append(f"missing_or_unsafe:{rec.dst_rel}")
+                    continue
+                if not force and _sha256_file(dst) != rec.sha256:
+                    errors.append(f"sha256_mismatch:{rec.dst_rel}")
+                    continue
+                if src.exists() or src.is_symlink():
+                    errors.append(f"destination_occupied:{rec.src_rel}")
+                    continue
+                src.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(dst, src)
+                if _sha256_file(src) != rec.sha256:
+                    errors.append(f"post_restore_sha256_mismatch:{rec.src_rel}")
+                    continue
+                restored.append(f"{rec.dst_rel}->{rec.src_rel}")
+            for d in reversed(self.created_dirs):
+                try:
+                    if d.is_dir() and _is_within(self.root, d.resolve()):
+                        d.rmdir()
+                except OSError:
+                    pass
+            self.rolled_back = len(errors) == 0
+            return {"ok": len(errors) == 0, "tx_id": self.tx_id, "restored": restored, "errors": errors}
+
+
+class WorkspaceFileHand:
+    """Real filesystem operator with dry-run previews and atomic SHA-256 Undo."""
+
+    def __init__(
+        self,
+        workspace_root: str | os.PathLike,
+        *,
+        max_file_bytes: int = 2 * 1024 * 1024,
+        ignore_dirs: frozenset[str] = frozenset({".git", "__pycache__", ".venv", "venv", "node_modules", ".next", "dist", "build"}),
+        categories: dict[str, tuple[str, ...]] | None = None,
+    ):
+        self.fs = ReversibleFSHand(workspace_root, max_bytes=max_file_bytes)
+        self.root = self.fs.root
+        self.max_file_bytes = max_file_bytes
+        self.ignore_dirs = ignore_dirs
+        self.categories = categories or DEFAULT_CATEGORIES
+
+    def _resolve_dir(self, rel_dir: str = ".") -> Path:
+        if not isinstance(rel_dir, str) or "\x00" in rel_dir:
+            raise PermissionError("invalid directory path")
+        if rel_dir in ("", "."):
+            return self.root
+        raw = Path(rel_dir)
+        if raw.is_absolute():
+            raise PermissionError("absolute directory path forbidden")
+        cand = self.root / raw
+        for part in [cand, *cand.parents]:
+            if part == self.root:
+                break
+            if part.is_symlink() and not _is_within(self.root, part.resolve()):
+                raise PermissionError(f"symlink escape blocked: {rel_dir}")
+        resolved = cand.resolve()
+        if not _is_within(self.root, resolved) or not resolved.is_dir():
+            raise PermissionError(f"directory outside workspace or missing: {rel_dir}")
+        return resolved
+
+    def _walk_safe_files(self, base: Path, *, recursive: bool = True, max_files: int = 20_000) -> tuple[list[Path], bool]:
+        files: list[Path] = []
+        truncated = False
+        if not recursive:
+            for p in sorted(base.iterdir()):
+                if p.name.startswith(".") or p.is_symlink() or not p.is_file():
+                    continue
+                files.append(p)
+                if len(files) >= max_files:
+                    truncated = True
+                    break
+            return files, truncated
+
+        for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
+            dirnames[:] = sorted(d for d in dirnames if d not in self.ignore_dirs and not d.startswith("."))
+            dp = Path(dirpath)
+            for fn in sorted(filenames):
+                if fn.startswith("."):
+                    continue
+                fp = dp / fn
+                if fp.is_symlink() or not fp.is_file():
+                    continue
+                files.append(fp)
+                if len(files) >= max_files:
+                    truncated = True
+                    return files, truncated
+        return files, truncated
+
+    def _category_for(self, path: Path, mode: str) -> str:
+        if mode == "date":
+            try:
+                return datetime.fromtimestamp(path.stat().st_mtime).strftime("%Y-%m")
+            except OSError:
+                return "Unknown-Date"
+        ext = path.suffix.lower()
+        for cat, exts in self.categories.items():
+            if ext in exts:
+                return cat
+        return "Other"
+
+    def list_files(self, rel_dir: str = ".", *, recursive: bool = True, limit: int = 500) -> HandResult:
+        try:
+            base = self._resolve_dir(rel_dir)
+        except PermissionError as exc:
+            return HandResult(False, "fs", "list_files", f"path_blocked:{exc}")
+        files, truncated = self._walk_safe_files(base, recursive=recursive, max_files=limit)
+        items = []
+        for f in files:
+            st = f.stat()
+            items.append({
+                "path": str(f.relative_to(self.root)),
+                "size_bytes": st.st_size,
+                "mtime": st.st_mtime,
+            })
+        return HandResult(True, "fs", "list_files", "completed", data={"count": len(items), "truncated": truncated, "files": items})
+
+    def organize_folder(
+        self,
+        rel_dir: str = ".",
+        *,
+        mode: str = "type",
+        recursive: bool = False,
+        dry_run: bool = True,
+    ) -> HandResult:
+        try:
+            base = self._resolve_dir(rel_dir)
+        except PermissionError as exc:
+            return HandResult(False, "fs", "organize_folder", f"path_blocked:{exc}")
+
+        files, _ = self._walk_safe_files(base, recursive=recursive, max_files=5_000)
+        planned: list[MovePlan] = []
+        reserved_dsts: set[Path] = set()
+        by_category: dict[str, int] = {}
+
+        for src in files:
+            cat = self._category_for(src, mode)
+            dst_dir = base / cat
+            if src.parent == dst_dir:
+                continue
+            cand = dst_dir / src.name
+            idx = 1
+            while cand.exists() or cand in reserved_dsts:
+                cand = dst_dir / f"{src.stem}_{idx}{src.suffix}"
+                idx += 1
+            reserved_dsts.add(cand)
+            src_rel = str(src.relative_to(self.root))
+            dst_rel = str(cand.relative_to(self.root))
+            planned.append(MovePlan(
+                src_rel=src_rel,
+                dst_rel=dst_rel,
+                category=cat,
+                size_bytes=src.stat().st_size,
+                sha256=_sha256_file(src),
+            ))
+            by_category[cat] = by_category.get(cat, 0) + 1
+
+        plan_dicts = [
+            {"src": p.src_rel, "dst": p.dst_rel, "category": p.category, "size_bytes": p.size_bytes}
+            for p in planned
+        ]
+        if dry_run or not planned:
+            return HandResult(
+                True,
+                "fs",
+                "organize_folder",
+                "dry_run_preview" if dry_run else "already_organized",
+                data={"dry_run": dry_run, "mode": mode, "total_moves": len(planned), "by_category": by_category, "moves": plan_dicts},
+            )
+
+        tx_id = secrets.token_hex(8)
+        completed: list[MoveRecord] = []
+        created_dirs: list[Path] = []
+        try:
+            for p in planned:
+                src = self.root / p.src_rel
+                dst = self.root / p.dst_rel
+                if not dst.parent.exists():
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    created_dirs.append(dst.parent)
+                os.replace(src, dst)
+                completed.append(MoveRecord(src_rel=p.src_rel, dst_rel=p.dst_rel, sha256=p.sha256))
+        except Exception as exc:
+            # Fail-closed automatic rollback of partial moves
+            partial_handle = BatchMoveRollbackHandle(tx_id=tx_id, root=self.root, moves=completed, created_dirs=created_dirs)
+            partial_handle.rollback(force=True)
+            return HandResult(False, "fs", "organize_folder", f"move_failed_rolled_back:{exc}")
+
+        handle = BatchMoveRollbackHandle(tx_id=tx_id, root=self.root, moves=completed, created_dirs=created_dirs)
+        return HandResult(
+            True,
+            "fs",
+            "organize_folder",
+            "completed",
+            data={"dry_run": False, "mode": mode, "tx_id": tx_id, "total_moves": len(completed), "by_category": by_category, "moves": plan_dicts},
+            rollback_handle=handle,
+        )
+
+    def find_duplicates(self, rel_dir: str = ".", *, min_bytes: int = 1) -> HandResult:
+        try:
+            base = self._resolve_dir(rel_dir)
+        except PermissionError as exc:
+            return HandResult(False, "fs", "find_duplicates", f"path_blocked:{exc}")
+
+        files, truncated = self._walk_safe_files(base, recursive=True)
+        by_size: dict[int, list[Path]] = {}
+        for f in files:
+            sz = f.stat().st_size
+            if sz >= min_bytes:
+                by_size.setdefault(sz, []).append(f)
+
+        groups: list[dict[str, Any]] = []
+        total_dupes = 0
+        reclaimable = 0
+        for sz, paths in by_size.items():
+            if len(paths) < 2:
+                continue
+            by_hash: dict[str, list[str]] = {}
+            for p in paths:
+                h = _sha256_file(p)
+                by_hash.setdefault(h, []).append(str(p.relative_to(self.root)))
+            for h, rels in by_hash.items():
+                if len(rels) >= 2:
+                    wasted = sz * (len(rels) - 1)
+                    reclaimable += wasted
+                    total_dupes += len(rels) - 1
+                    groups.append({"sha256": h[:16], "size_bytes": sz, "wasted_bytes": wasted, "paths": sorted(rels)})
+
+        groups.sort(key=lambda g: g["wasted_bytes"], reverse=True)
+        return HandResult(
+            True,
+            "fs",
+            "find_duplicates",
+            "completed",
+            data={
+                "scanned_files": len(files),
+                "truncated": truncated,
+                "duplicate_groups": len(groups),
+                "duplicate_files": total_dupes,
+                "reclaimable_bytes": reclaimable,
+                "reclaimable_mb": round(reclaimable / (1024 * 1024), 3),
+                "groups": groups[:100],
+            },
+        )
+
+    def audit_repo(self, rel_dir: str = ".", *, max_todos: int = 100) -> HandResult:
+        try:
+            base = self._resolve_dir(rel_dir)
+        except PermissionError as exc:
+            return HandResult(False, "fs", "audit_repo", f"path_blocked:{exc}")
+
+        files, truncated = self._walk_safe_files(base, recursive=True)
+        by_ext: dict[str, int] = {}
+        total_lines = 0
+        todos: list[dict[str, Any]] = []
+        largest: list[tuple[int, str]] = []
+        stack: list[str] = []
+
+        manifests = {
+            "pyproject.toml": "Python",
+            "requirements.txt": "Python",
+            "package.json": "Node/JS/TS",
+            "Cargo.toml": "Rust",
+            "go.mod": "Go",
+            "Dockerfile": "Docker",
+        }
+        for mf, label in manifests.items():
+            if (base / mf).exists() and label not in stack:
+                stack.append(label)
+        if (base / ".github" / "workflows").is_dir():
+            stack.append("GitHub Actions")
+
+        for f in files:
+            ext = f.suffix.lower() or "<no_ext>"
+            by_ext[ext] = by_ext.get(ext, 0) + 1
+            sz = f.stat().st_size
+            rel = str(f.relative_to(self.root))
+            largest.append((sz, rel))
+            if sz <= 512 * 1024 and ext in DEFAULT_CODE_EXTS:
+                raw = f.read_bytes()
+                if b"\x00" in raw[:1024]:
+                    continue
+                text = raw.decode("utf-8", errors="replace")
+                lines = text.splitlines()
+                total_lines += len(lines)
+                if len(todos) < max_todos:
+                    for idx, ln in enumerate(lines, 1):
+                        m = _TODO_RE.search(ln)
+                        if m:
+                            todos.append({"file": rel, "line": idx, "tag": m.group(1).upper(), "text": m.group(2).strip()[:160]})
+                            if len(todos) >= max_todos:
+                                break
+
+        largest.sort(reverse=True)
+        raw_data = {
+            "total_files": len(files),
+            "truncated": truncated,
+            "total_code_lines": total_lines,
+            "detected_stack": stack,
+            "by_extension": dict(sorted(by_ext.items(), key=lambda kv: kv[1], reverse=True)[:15]),
+            "todo_count": len(todos),
+            "todos": todos,
+            "largest_files": [{"path": r, "size_bytes": s} for s, r in largest[:10]],
+        }
+        clean_data, rcnt = _redact_data(raw_data)
+        return HandResult(True, "fs", "audit_repo", "completed", data=clean_data, redaction_count=rcnt)
+
+    def recent_files(self, rel_dir: str = ".", *, hours: float = 24.0, limit: int = 100) -> HandResult:
+        try:
+            base = self._resolve_dir(rel_dir)
+        except PermissionError as exc:
+            return HandResult(False, "fs", "recent_files", f"path_blocked:{exc}")
+
+        cutoff = time.time() - (hours * 3600.0)
+        files, truncated = self._walk_safe_files(base, recursive=True)
+        recent = []
+        for f in files:
+            st = f.stat()
+            if st.st_mtime >= cutoff:
+                recent.append({
+                    "path": str(f.relative_to(self.root)),
+                    "size_bytes": st.st_size,
+                    "modified": datetime.fromtimestamp(st.st_mtime).isoformat(timespec="seconds"),
+                    "mtime": st.st_mtime,
+                })
+        recent.sort(key=lambda x: x["mtime"], reverse=True)
+        return HandResult(
+            True,
+            "fs",
+            "recent_files",
+            "completed",
+            data={"hours": hours, "count": len(recent), "truncated": truncated, "files": recent[:limit]},
+        )
+
+    def write_report(self, rel_path: str, content: Any, *, fmt: str = "md", dry_run: bool = False) -> HandResult:
+        if fmt == "json":
+            text = json.dumps(content, indent=2, ensure_ascii=False)
+        elif fmt == "csv" and isinstance(content, list):
+            buf = io.StringIO()
+            if content and isinstance(content[0], dict):
+                w = csv.DictWriter(buf, fieldnames=list(content[0].keys()))
+                w.writeheader()
+                w.writerows(content)
+            text = buf.getvalue()
+        else:
+            text = content if isinstance(content, str) else json.dumps(content, indent=2, ensure_ascii=False)
+
+        action = {"op": "write", "path": rel_path, "content": text}
+        try:
+            if dry_run:
+                rep = self.fs.dry_run(action)
+                return HandResult(True, "fs", "write_report", "dry_run_preview", data={"path": rep.rel_path, "bytes_after": rep.bytes_after, "diff": rep.unified_diff})
+            rep, handle = self.fs.execute(action)
+            return HandResult(
+                True,
+                "fs",
+                "write_report",
+                "completed",
+                data={"path": rep.rel_path, "bytes_after": rep.bytes_after, "sha256": rep.sha256_after, "tx_id": handle.tx_id},
+                rollback_handle=handle,
+            )
+        except Exception as exc:
+            return HandResult(False, "fs", "write_report", f"write_failed:{exc}")
+
+
+# ---------------------------------------------------------------------------
+# 2. WebExtractHand (Per-Hop SSRF + DNS Private-IP Guard + Clean HTML Extractor)
+# ---------------------------------------------------------------------------
+
+class _HarisSafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def __init__(self, guard: HarisBrowserGuard, *, max_redirects: int = 5):
+        super().__init__()
+        self.guard = guard
+        self.max_redirects = max_redirects
+        self.hops: list[str] = []
+
+    def check_url(self, url: str) -> str:
+        decision = self.guard.validate_url(url)
+        if not decision.allowed:
+            raise PermissionError(f"ssrf_guard_blocked:{decision.reason}")
+        if self.guard.block_private_ips:
+            parsed = urllib.parse.urlsplit(url)
+            host = decision.normalized_host
+            port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+            try:
+                infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+            except socket.gaierror as exc:
+                raise PermissionError(f"dns_resolution_failed:{host}:{exc}") from exc
+            if not infos:
+                raise PermissionError(f"dns_empty_result:{host}")
+            for _fam, _type, _proto, _canon, sockaddr in infos:
+                ip_str = sockaddr[0].split("%", 1)[0]
+                ip = ipaddress.ip_address(ip_str)
+                if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+                    ip = ip.ipv4_mapped
+                if _is_private_or_metadata_ip(ip):
+                    raise PermissionError(f"ssrf_dns_private_ip_blocked:{host}->{ip}")
+        return url
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved_url = urllib.parse.urljoin(req.full_url, newurl)
+        if len(self.hops) >= self.max_redirects:
+            raise PermissionError(f"too_many_redirects:{self.max_redirects}")
+        self.check_url(resolved_url)
+        self.hops.append(resolved_url)
+        new_req = super().redirect_request(req, fp, code, msg, headers, resolved_url)
+        if new_req is None:
+            return None
+        old_o = urllib.parse.urlsplit(req.full_url)
+        new_o = urllib.parse.urlsplit(resolved_url)
+        if (old_o.scheme.lower(), (old_o.hostname or "").lower(), old_o.port) != (
+            new_o.scheme.lower(), (new_o.hostname or "").lower(), new_o.port
+        ):
+            for hdr in ("Authorization", "Cookie", "Proxy-Authorization"):
+                new_req.remove_header(hdr)
+        return new_req
+
+
+class _HarisHTMLContentExtractor(HTMLParser):
+    def __init__(self, base_url: str):
+        super().__init__(convert_charrefs=True)
+        self.base_url = base_url
+        self._skip_depth = 0
+        self._in_title = False
+        self._heading_level: int | None = None
+        self._heading_buf: list[str] = []
+        self._in_a = False
+        self._a_href: str = ""
+        self._a_buf: list[str] = []
+        self._in_table = False
+        self._cur_table: list[list[str]] = []
+        self._cur_row: list[str] | None = None
+        self._in_cell = False
+        self._cell_buf: list[str] = []
+
+        self.title_parts: list[str] = []
+        self.headings: list[dict[str, Any]] = []
+        self.links: list[dict[str, str]] = []
+        self.tables: list[list[list[str]]] = []
+        self.text_parts: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        if t in ("script", "style", "noscript", "template"):
+            self._skip_depth += 1
+            return
+        if self._skip_depth > 0:
+            return
+        attr_map = dict(attrs)
+        if t == "title":
+            self._in_title = True
+        elif t in ("h1", "h2", "h3", "h4"):
+            self._heading_level = int(t[1])
+            self._heading_buf = []
+        elif t == "a" and len(self.links) < 50:
+            href = (attr_map.get("href") or "").strip()
+            if href:
+                abs_url = urllib.parse.urljoin(self.base_url, href)
+                if urllib.parse.urlsplit(abs_url).scheme.lower() in ("http", "https"):
+                    self._in_a = True
+                    self._a_href = abs_url
+                    self._a_buf = []
+        elif t == "table" and len(self.tables) < 10:
+            self._in_table = True
+            self._cur_table = []
+        elif t == "tr" and self._in_table and len(self._cur_table) < 50:
+            self._cur_row = []
+        elif t in ("td", "th") and self._cur_row is not None:
+            self._in_cell = True
+            self._cell_buf = []
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t in ("script", "style", "noscript", "template"):
+            self._skip_depth = max(0, self._skip_depth - 1)
+            return
+        if self._skip_depth > 0:
+            return
+        if t == "title":
+            self._in_title = False
+        elif t in ("h1", "h2", "h3", "h4") and self._heading_level is not None:
+            txt = " ".join("".join(self._heading_buf).split())
+            if txt:
+                self.headings.append({"level": self._heading_level, "text": txt})
+            self._heading_level = None
+        elif t == "a" and self._in_a:
+            txt = " ".join("".join(self._a_buf).split())
+            self.links.append({"text": txt[:120], "href": self._a_href})
+            self._in_a = False
+        elif t in ("td", "th") and self._in_cell and self._cur_row is not None:
+            self._cur_row.append(" ".join("".join(self._cell_buf).split())[:160])
+            self._in_cell = False
+        elif t == "tr" and self._cur_row is not None:
+            if any(self._cur_row):
+                self._cur_table.append(self._cur_row)
+            self._cur_row = None
+        elif t == "table" and self._in_table:
+            if self._cur_table:
+                self.tables.append(self._cur_table)
+            self._in_table = False
+
+    def handle_data(self, data: str) -> None:
+        if self._skip_depth > 0:
+            return
+        if self._in_title:
+            self.title_parts.append(data)
+        if self._heading_level is not None:
+            self._heading_buf.append(data)
+        if self._in_a:
+            self._a_buf.append(data)
+        if self._in_cell:
+            self._cell_buf.append(data)
+        self.text_parts.append(data)
+
+
+class WebExtractHand:
+    """Real SSRF-proof HTTP/HTTPS fetcher & structured HTML extractor."""
+
+    def __init__(
+        self,
+        guard: HarisBrowserGuard | None = None,
+        *,
+        timeout_sec: float = 10.0,
+        max_bytes: int = 2 * 1024 * 1024,
+        max_redirects: int = 5,
+        user_agent: str = "HarisONE/1.0 (+https://github.com/youssef-m-zayed/haris-heliox)",
+    ):
+        self.guard = guard or HarisBrowserGuard()
+        self.timeout_sec = timeout_sec
+        self.max_bytes = max_bytes
+        self.max_redirects = max_redirects
+        self.user_agent = user_agent
+
+    def extract_html(self, html: str, *, base_url: str = "https://example.com/") -> HandResult:
+        """Pure-offline HTML extraction + DOM injection quarantine + secret redaction."""
+        sanitized_html, flags = self.guard.sanitize_dom_text(html)
+        parser = _HarisHTMLContentExtractor(base_url)
+        parser.feed(sanitized_html)
+        title = " ".join("".join(parser.title_parts).split())
+        full_text = " ".join(" ".join(parser.text_parts).split())
+        sentences = [s.strip() for s in re.split(r"(?<=[.!?؟])\s+", full_text) if len(s.strip()) > 20]
+        summary = " ".join(sentences[:4])[:600] if sentences else full_text[:600]
+
+        payload = {
+            "url": base_url,
+            "title": title,
+            "headings": parser.headings[:40],
+            "links": parser.links[:50],
+            "tables": parser.tables[:10],
+            "summary": summary,
+            "text_preview": full_text[:2000],
+        }
+        clean_payload, rcnt = _redact_data(payload)
+        return HandResult(
+            True,
+            "browser",
+            "extract_html",
+            "completed",
+            data=clean_payload,
+            redaction_count=rcnt,
+            security_flags=tuple(sorted(set(flags))),
+        )
+
+    def fetch_and_extract(self, url: str) -> HandResult:
+        redir = _HarisSafeRedirectHandler(self.guard, max_redirects=self.max_redirects)
+        try:
+            redir.check_url(url)
+        except PermissionError as exc:
+            return HandResult(False, "browser", "fetch_and_extract", str(exc))
+
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), redir)
+        req = urllib.request.Request(url, headers={"User-Agent": self.user_agent, "Accept": "text/html,application/json,text/plain"})
+        try:
+            with opener.open(req, timeout=self.timeout_sec) as resp:
+                final_url = resp.geturl()
+                chunks: list[bytes] = []
+                total = 0
+                truncated = False
+                while True:
+                    chunk = resp.read(16384)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > self.max_bytes:
+                        chunks.append(chunk[: max(0, self.max_bytes - (total - len(chunk)))])
+                        truncated = True
+                        break
+                    chunks.append(chunk)
+                raw = b"".join(chunks)
+                ctype = resp.headers.get("Content-Type", "")
+        except PermissionError as exc:
+            return HandResult(False, "browser", "fetch_and_extract", str(exc))
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            return HandResult(False, "browser", "fetch_and_extract", f"fetch_failed:{exc}")
+
+        body = raw.decode("utf-8", errors="replace")
+        res = self.extract_html(body, base_url=final_url)
+        if res.ok and isinstance(res.data, dict):
+            res.data["final_url"] = final_url
+            res.data["content_type"] = ctype
+            res.data["truncated"] = truncated
+            res.data["redirect_hops"] = len(redir.hops)
+        return res
+
+
+# ---------------------------------------------------------------------------
+# 3. PhoneControlHand (Real ADB Execution backed by HarisADBGuard)
+# ---------------------------------------------------------------------------
+
+class PhoneControlHand:
+    """Real Android ADB controller gated by HarisADBGuard (argv-only)."""
+
+    def __init__(
+        self,
+        guard: HarisADBGuard | None = None,
+        *,
+        timeout_sec: float = 10.0,
+        adb_runner=subprocess.run,
+    ):
+        self.guard = guard or HarisADBGuard()
+        self.timeout_sec = timeout_sec
+        self._runner = adb_runner
+
+    def _exec(self, argv: list[str], *, op: str, binary: bool = False) -> HandResult:
+        if self._runner is subprocess.run and shutil.which("adb") is None:
+            return HandResult(
+                False,
+                "phone",
+                op,
+                "adb_not_installed",
+                data={"setup_hint": "Install Android Platform Tools (adb) and add it to PATH."},
+            )
+        try:
+            proc = self._runner(argv, shell=False, capture_output=True, timeout=self.timeout_sec, check=False)
+        except subprocess.TimeoutExpired:
+            return HandResult(False, "phone", op, "adb_timeout")
+        except FileNotFoundError:
+            return HandResult(False, "phone", op, "adb_not_installed")
+        if proc.returncode != 0:
+            err = (proc.stderr or b"").decode("utf-8", errors="replace").strip()
+            err, rcnt = _redact_data(err)
+            return HandResult(False, "phone", op, "adb_command_failed", data={"stderr": err}, redaction_count=rcnt)
+        if binary:
+            raw = proc.stdout or b""
+            return HandResult(True, "phone", op, "completed", data={"bytes": raw, "size_bytes": len(raw), "sha256": _sha256_bytes(raw)})
+        out = (proc.stdout or b"").decode("utf-8", errors="replace").strip()
+        out, rcnt = _redact_data(out)
+        return HandResult(True, "phone", op, "completed", data=out, redaction_count=rcnt)
+
+    def list_devices(self) -> HandResult:
+        res = self._exec(["adb", "devices", "-l"], op="list_devices")
+        if not res.ok:
+            return res
+        lines = [ln.strip() for ln in str(res.data).splitlines() if ln.strip() and not ln.lower().startswith("list of devices")]
+        devices = []
+        for ln in lines:
+            parts = ln.split()
+            if len(parts) >= 2:
+                devices.append({"serial": parts[0], "state": parts[1], "details": " ".join(parts[2:])})
+        if not devices:
+            return HandResult(
+                False,
+                "phone",
+                "list_devices",
+                "no_device_connected",
+                data={"devices": [], "setup_hint": "Connect an Android phone via USB and enable USB Debugging."},
+            )
+        return HandResult(True, "phone", "list_devices", "completed", data={"devices": devices})
+
+    def launch_app(self, package: str) -> HandResult:
+        plan = self.guard.build_command({"op": "launch_app", "package": package})
+        if not plan.allowed:
+            return HandResult(False, "phone", "launch_app", plan.reason)
+        return self._exec(plan.argv, op="launch_app")
+
+    def tap(self, x: int, y: int) -> HandResult:
+        plan = self.guard.build_command({"op": "tap", "x": x, "y": y})
+        if not plan.allowed:
+            return HandResult(False, "phone", "tap", plan.reason)
+        return self._exec(plan.argv, op="tap")
+
+    def screencap(self, save_rel_path: str | None = None, *, workspace_root: Path | None = None) -> HandResult:
+        plan = self.guard.build_command({"op": "screencap"})
+        if not plan.allowed:
+            return HandResult(False, "phone", "screencap", plan.reason)
+        res = self._exec(plan.argv, op="screencap", binary=True)
+        if not res.ok:
+            return res
+        raw: bytes = res.data["bytes"]
+        if not raw.startswith(b"\x89PNG\r\n\x1a\n"):
+            return HandResult(False, "phone", "screencap", "invalid_png_output")
+        saved_path = None
+        if save_rel_path and workspace_root is not None:
+            fs = ReversibleFSHand(workspace_root)
+            target, rel = fs._resolve_safe(save_rel_path)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(raw)
+            saved_path = rel
+        return HandResult(
+            True,
+            "phone",
+            "screencap",
+            "completed",
+            data={"size_bytes": len(raw), "sha256": res.data["sha256"], "is_png": True, "saved_path": saved_path},
+        )
+
+
+# ---------------------------------------------------------------------------
+# 4. WorkspaceCommandHand (Real Safe git/find/wc backed by HarisSandboxRunner)
+# ---------------------------------------------------------------------------
+
+class WorkspaceCommandHand:
+    """Safe workspace inspection commands backed by HarisSandboxRunner."""
+
+    def __init__(self, workspace_root: str | os.PathLike, *, policy: SandboxPolicy | None = None):
+        self.runner = HarisSandboxRunner(workspace_root, policy=policy)
+
+    def _wrap(self, op: str, sr: SandboxResult) -> HandResult:
+        return HandResult(
+            ok=sr.ok,
+            hand="workspace_cmd",
+            op=op,
+            reason=sr.reason,
+            data={"verdict": sr.verdict, "returncode": sr.returncode, "stdout": sr.stdout, "stderr": sr.stderr, "elapsed_ms": sr.elapsed_ms},
+            redaction_count=sr.redaction_count,
+        )
+
+    def git_status(self, *, rel_cwd: str | None = None) -> HandResult:
+        return self._wrap("git_status", self.runner.run(["git", "status", "--short", "--branch"], rel_cwd=rel_cwd))
+
+    def git_log(self, n: int = 10, *, rel_cwd: str | None = None) -> HandResult:
+        if isinstance(n, bool) or not isinstance(n, int) or not (1 <= n <= 100):
+            return HandResult(False, "workspace_cmd", "git_log", "invalid_commit_count")
+        return self._wrap("git_log", self.runner.run(["git", "log", f"-n{n}", "--oneline"], rel_cwd=rel_cwd))
+
+    def find_files(self, *, name_pattern: str = "*", max_depth: int = 4, rel_cwd: str | None = None) -> HandResult:
+        if isinstance(max_depth, bool) or not isinstance(max_depth, int) or not (1 <= max_depth <= 12):
+            return HandResult(False, "workspace_cmd", "find_files", "invalid_max_depth")
+        if "\x00" in name_pattern or name_pattern.startswith("-"):
+            return HandResult(False, "workspace_cmd", "find_files", "invalid_name_pattern")
+        return self._wrap(
+            "find_files",
+            self.runner.run(["find", ".", "-maxdepth", str(max_depth), "-name", name_pattern, "-not", "-path", "*/.git/*"], rel_cwd=rel_cwd),
+        )

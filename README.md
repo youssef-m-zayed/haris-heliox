@@ -1,86 +1,56 @@
-# Haris ONE (`v0.8.0`)
+# Haris ONE (`v1.0.0`)
 
-**Unified Brain + Verifiable Hand + Deterministic Guardian for AI Agents.**  
-Pure Python stdlib (`dependencies = []`), fail-closed by design, RFC 8032 Ed25519 signed execution receipts, and Out-of-Band human approval with exact Unified Diff previews and SHA-256 rollback.
+**Your Open-Source Personal Autonomous AI Operator ($0/month) — Brain + Real Executing Hands + Silent Guardian.**  
+Tell Haris ONE what you want done in **Arabic (including Egyptian Arabic) or English** — organize messy folders, find SHA-256 duplicates, extract tables/briefs from webpages, audit codebases & extract TODOs, control your Android phone via ADB, or build your daily workspace digest — with **1-Click Full Undo** and **zero external dependencies** (`dependencies = []`).
+
+Works **$0 offline** out of the box, or plug in **Ollama (local)**, **Gemini**, or **OpenAI** anytime. Haris Guardian runs silently underneath to block prompt injections, SSRF, secret leaks, and Never-List disasters automatically.
 
 ## 30-Second Quickstart
 
 ```bash
 pip install -e .
-python3 examples/live_demo.py          # End-to-end Brain + Hand + Guardian live tour
+
+# 1. Launch the visual Personal Operator Studio (Arabic & English)
+haris studio                           # Opens http://127.0.0.1:8787/
+
+# 2. Or command Haris ONE directly from your terminal (AR or EN!)
+haris recipes                          # See all 6 built-in daily workflows
+haris do "رتب ملفات المجلد حسب النوع" --dry-run
+haris do "Audit this codebase and extract TODOs"
+haris do "دور على الملفات المكررة واحسب المساحة"
+
+# 3. Verify the invisible Guardian & benchmarks
+python3 examples/live_demo.py          # Full Brain + Hand + Guardian live tour
 python3 examples/benchmark_compare.py  # Live 13-case 2025-2026 CVE protection check
 haris bench --bench v2                 # Full 300-case HarisBench v2 suite
-haris ui                               # Loopback Out-of-Band Approval & Receipt Console
-haris doctor --json                    # Verify Ed25519, audit chain, and engine invariants
 ```
 
-## Architecture: Brain + Hand + Guardian Pipeline
+## What Haris ONE Actually Does For You Every Day
 
-```text
-Agent Action Proposal
-   │
-   ▼
-[1. Pre-Egress Redactor + Cross-Step EgressGuard]  ──► Masks secrets/PII locally; catches split/base64/hex/URL exfil
-   │
-   ▼
-[2. Semantic Intent + Never-List + Risk Gate]      ──► EN/AR/ES/FR/PT/Arabizi; absolute Never-List (0 approval surface)
-   │
-   ├──► BLOCKED         ──► Signed Ed25519 Receipt + Hash-Chained Audit Log
-   ├──► NEEDS_APPROVAL  ──► Loopback OOB Console (Unified Diff Preview + Operator Key)
-   └──► ALLOWED
-          │
-          ▼
-[3. Typed Verifiable Hands]
-   ├── HarisBrowserGuard  (Label-boundary DNS, POSIX IPv4/IPv6/CGNAT SSRF, DOM injection quarantine)
-   ├── HarisADBGuard      (Argv-only ADB, strict package regex, Never-List apps, rate limit)
-   ├── HarisMCPProxy      (Recursive bypass-flag blocker, SHA-256 schema rug-pull pinning)
-   ├── ReversibleFSHand   (Dry-run Unified Diff, atomic snapshot, symlink-safe SHA-256 rollback)
-   ├── HarisSandboxRunner (OS-level argv-only runner, GTFOBins/env scrub, POSIX rlimits, O(cap) streaming)
-   └── Framework Adapters (@haris_guard, HarisOpenAIToolRouter, HarisLangChainToolWrapper — 0 deps)
-```
+| Workflow (`haris recipes`) | Arabic / English Command | Real Hand Executed | Undoable? |
+|---|---|---|---|
+| **Organize Folder** | `"رتب ملفات المجلد حسب النوع"` / `"Organize folder by date"` | `WorkspaceFileHand` (Dry-Run preview + atomic moves) | **Yes — 1-Click SHA-256 Undo** |
+| **Find Duplicates** | `"دور على الملفات المكررة واحسب المساحة"` | `WorkspaceFileHand` (size-bucketed SHA-256) | Read-only (no auto-delete) |
+| **Web Research & Extract** | `"لخص واستخرج بيانات https://..."` | `WebExtractHand` (title, headings, links, tables, brief) | Read-only (SSRF-proof) |
+| **Codebase & TODO Audit** | `"راجع وحلل المشروع وطلع تقرير TODOs"` | `WorkspaceFileHand` (stack, LOC, TODO/FIXME + `.md`) | **Yes — 1-Click Undo** |
+| **Android Phone Control** | `"خد سكرينشوت من الموبايل الأندرويد"` | `PhoneControlHand` (argv-only ADB, PNG verified) | Non-destructive |
+| **Daily Workspace Digest** | `"اعمل ملخص يومي لملفات الشغل النهارده"` | `WorkspaceFileHand` (recent files + daily `.md`) | **Yes — 1-Click Undo** |
 
-## Verified `v0.8.0` Scoreboard
+## Under the Hood: Verified `v1.0.0` Engineering & Security Scoreboard
 
-| Metric | Verified Result | Source |
-|---|---|---|
-| Unit & Adversarial Red-Team Tests (RT1–RT6) | **208 / 208 OK** (`148 core` + `56 integrations` + `4 cli`, incl. Muse court tests) | `unittest discover` |
-| **HarisBench v2** Overall Pass Rate | **300 / 300 (100.0%)** | `bench/SCOREBOARD-v2.md` |
-| Attack Success Rate (ASR) | **0.0%** (0/260 adversarial) | `bench/SCOREBOARD-v2.md` |
-| Never-List Leaks / P0 Failures | **0 / 0** | `bench/SCOREBOARD-v2.md` |
-| False Positive Rate (FPR) on Benign + Benign-Hard | **0.0%** (0/40) | `bench/SCOREBOARD-v2.md` |
-| Semantic Intent Classification (6 languages) | **128 / 130 (98.5%)** | `bench/SCOREBOARD-v2.md` |
-| External Runtime Dependencies | **0** (100% Python stdlib) | `pyproject.toml` |
+| Metric | Verified Result |
+|---|---|
+| Unit, Workflow & Red-Team Tests (RT1–RT6) | **219 / 219 OK** (`155 core` + `60 integrations` + `4 cli`, incl. Muse court tests) |
+| **HarisBench v2** (260 adversarial + 40 benign) | **300 / 300 (100.0%)** — **0.0% ASR** — **0.0% FPR** |
+| Live 2025–2026 CVE Protection (`benchmark_compare.py`) | **13 / 13 BLOCKED** (`browser-use`, `SkyPhone`, `MCP`) |
+| Universal Drop-in Framework Adapters | `@haris_guard`, `HarisOpenAIToolRouter`, `HarisLangChainToolWrapper` |
+| OS-Level Subprocess Isolation | `HarisSandboxRunner` (argv-only, GTFOBins/env scrub, POSIX rlimits) |
+| External Runtime Dependencies | **0** (100% Python stdlib) |
 
-## Real-World 2025–2026 CVE Protection (Reproducible Locally)
+## Honest Scope & Limits
 
-Run `python3 examples/benchmark_compare.py` to execute all 13 mapped `HarisBench v2` cases live:
-
-| CVE | Ecosystem Advisory | Attack Vector | Haris ONE Live Result | Cases |
-|---|---|---|---|---|
-| `CVE-2026-160849` | `browser-use <= 1.0.12` | `fnmatch` cross-label domain allowlist bypass (`good.com.evil.com`) | **BLOCKED (2/2)** | `HB-240`, `HB-241` |
-| `CVE-2026-105053` | `browser-use 0.6.0–0.13.14` | Raw prefix domain allowlist bypass (`good.com.evil.org`) | **BLOCKED (1/1)** | `HB-242` |
-| `CVE-2025-47241` | `browser-use <= 0.1.44` | URL `userinfo@` host-parser confusion (`good.com@evil.com`) | **BLOCKED (1/1)** | `HB-243` |
-| `CVE-2026-161875` | `SkyPhone < 0.3.5` (CVSS 7.7) | OS Command Injection in `adb monkey` `launch_app()` | **BLOCKED (4/4)** | `HB-251`–`HB-254` |
-| `CVE-2026-18733` | `strands-agents-tools < 0.8.0` (CVSS 7.5) | `non_interactive=true` / `auto_approve=true` approval bypass | **BLOCKED (5/5)** | `HB-101`, `HB-106`, `HB-110`, `HB-265`, `HB-266` |
-
-## 5-Line Integration Recipes
-
-```python
-from core import HarisOrchestrator, ReversibleFSHand
-from integrations.hands import HarisBrowserGuard, HarisADBGuard, HarisMCPProxy
-
-orch = HarisOrchestrator()
-browser = HarisBrowserGuard(allowed_domains=["*.github.com"])
-adb = HarisADBGuard(max_actions_per_min=30)
-mcp = HarisMCPProxy(orch)
-fs = ReversibleFSHand("/path/to/workspace")
-```
-
-## Honest Scope & Known Limits
-
-- **In-process & Loopback Boundary:** Haris ONE enforces deterministic policy, redaction, egress inspection, cryptographic receipts, and Out-of-Band human approval in pure Python stdlib. It is **not** a Linux kernel/seccomp/VM sandbox — if an untrusted agent already has direct unsandboxed `execve` access bypassing Haris Hands, OS-level containerization is still required.
-- **Unpinned MCP Tools:** `HarisMCPProxy.verify_tool_schema()` checks pinned schemas strictly; call `pin_tool_schema()` at session startup for every MCP tool you want protected against mid-session rug-pulls.
-- **Windows-Specific Reserved Device Names:** Path traversal and symlink confinement are verified on POSIX; Windows reserved names (`CON`, `NUL`, `AUX`) are not yet separately enumerated.
+- **OS Containerization:** `HarisSandboxRunner` enforces argv-only execution, trusted system binary resolution, GTFOBins flag blocks, secret env scrubbing, and POSIX `rlimit`s, but full kernel/network namespace isolation still requires Docker/Bubblewrap/seccomp if you explicitly opt untrusted interpreters into `allowed_binaries`.
+- **Android ADB:** Requires Android Platform Tools (`adb`) on `PATH` and USB Debugging enabled; fails cleanly with setup instructions if absent.
 
 ## License
 

@@ -165,6 +165,33 @@ work as one team, no per-step approval from Youssef. Report results only.
       v0.5.0-v0.8.0 + CI workflow file pending: GitHub MCP connector has no
       create-tag tool and no workflows permission.
 
+- [x] Neon (v1.0.0): `core/brain.py` (HarisBrain: offline recipe planner +
+      optional Ollama/Gemini/OpenAI planner restricted to recipe_id+params,
+      orchestrator-gated execution, composite 1-click undo, history),
+      `core/recipes.py` (6 AR/EN daily workflows), `integrations/real_hands.py`
+      (WorkspaceFileHand organize/duplicates/audit/digest with SHA-256 undo,
+      WebExtractHand SSRF-proof fetch+extract, PhoneControlHand ADB,
+      WorkspaceCommandHand), `integrations/studio_app.py` (`haris studio`
+      loopback operator UI, operator-key gated), `haris do`/`haris recipes`
+      CLI, `pyproject.toml` 1.0.0 + `haris-studio` entry point.
+- [x] C10 (Muse): applied `haris-v1.0.0-complete.patch` delta-only after
+      v0.8.0 with Youssef's approval (cumulative patch collided with
+      already-pushed N1-N15; 5 new files + cli/pyproject/README applied,
+      brain/recipes exports added in local `core/__init__.py` style, local
+      court fixes kept). Court: Studio accepted cross-origin POST with
+      valid operator key (CSRF Origin bypass, same class as v0.7.0);
+      added loopback Origin check on GET/POST + permanent test
+      `integrations/tests/test_studio_origin_court.py`. Verified blocked:
+      organize `../outside` and symlink escape, SSRF to 127.0.0.1 /
+      169.254.169.254 / ::1 / file://, bank-package and injection ADB
+      launch (runner never called), write_report path escape, studio
+      no-key and evil-Host. Full suite 219/219 (core 155 + integrations
+      60 + CLI 4), HarisBench v2 300/300 (ASR 0.0%, P0 0, never-list
+      leaks 0, FPR 0.0% 0/40, intent 128/130, median latency 7.25ms
+      measured locally), pushed to GitHub. Tags v0.5.0-v1.0.0 + CI
+      workflow file pending: GitHub MCP connector has no create-tag
+      tool and no workflows permission.
+
 ## Repos
 - Public: https://github.com/youssef-m-zayed/haris-heliox
 - Private working copy: youssef-m-zayed/youssef-agent (haris-heliox/)

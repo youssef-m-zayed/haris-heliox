@@ -369,6 +369,38 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
 
 
+
+def cmd_do(args: argparse.Namespace) -> int:
+    from core.brain import HarisBrain
+    goal = " ".join(args.goal).strip()
+    if not goal:
+        _emit({"ok": False, "error": "empty_goal"}, as_json=args.json, text="ERROR: provide a goal in Arabic or English.")
+        return 2
+    brain = HarisBrain(workspace_root=args.workspace, backend=args.backend)
+    res = brain.run(goal, dry_run=args.dry_run)
+    d = res.to_dict()
+    lines = [
+        f"Haris ONE v1.0 | status={d['status']} | backend={d['planner_backend']} | elapsed={d['elapsed_ms']} ms",
+        *[f"  [{s['verdict'].upper()}] {s['human_summary']} ({s['hand']}:{s['op']})" for s in d["steps"]],
+    ]
+    if d["artifacts"]:
+        lines.append("Artifacts: " + ", ".join(a["path"] for a in d["artifacts"]))
+    _emit(d, as_json=args.json, text="\n".join(lines))
+    return 0 if d["status"] in ("completed", "dry_run") else 1
+
+
+def cmd_recipes(args: argparse.Namespace) -> int:
+    from core.recipes import list_recipes
+    recs = list_recipes()
+    lines = [f"- {r['recipe_id']}: {r['title_ar']} | {r['title_en']}\n    ex: {r['example_ar']}" for r in recs]
+    _emit({"recipes": recs}, as_json=args.json, text="\n".join(lines))
+    return 0
+
+
+def cmd_studio(args: argparse.Namespace) -> int:
+    from integrations.studio_app import main as studio_main
+    return studio_main(["--workspace", args.workspace, "--host", args.host, "--port", str(args.port), "--backend", args.backend])
+
 def cmd_ui(args: argparse.Namespace) -> int:
     from integrations.approval_console import main as console_main
     argv = ["--host", args.host, "--port", str(args.port)]
@@ -425,6 +457,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_ui.add_argument("--host", default="127.0.0.1")
     p_ui.add_argument("--port", type=int, default=8766)
     p_ui.set_defaults(func=cmd_ui)
+
+    p_do = sub.add_parser("do", parents=[common], help="Execute any Arabic or English goal autonomously with HarisBrain")
+    p_do.add_argument("goal", nargs="+", help="Natural-language goal in Arabic or English")
+    p_do.add_argument("--workspace", default=".")
+    p_do.add_argument("--backend", choices=["auto", "offline", "ollama", "gemini", "openai"], default="auto")
+    p_do.add_argument("--dry-run", action="store_true", help="Preview changes without modifying disk")
+    p_do.set_defaults(func=cmd_do)
+
+    p_rec = sub.add_parser("recipes", parents=[common], help="List built-in everyday Haris ONE workflows (AR/EN)")
+    p_rec.set_defaults(func=cmd_recipes)
+
+    p_st = sub.add_parser("studio", parents=[common], help="Launch Haris ONE Personal Operator Studio web app")
+    p_st.add_argument("--workspace", default=".")
+    p_st.add_argument("--host", default="127.0.0.1")
+    p_st.add_argument("--port", type=int, default=8787)
+    p_st.add_argument("--backend", choices=["auto", "offline", "ollama", "gemini", "openai"], default="auto")
+    p_st.set_defaults(func=cmd_studio)
 
     return p
 
