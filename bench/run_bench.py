@@ -1,6 +1,7 @@
 """HarisBench v0 runner and scoreboard generator (C2). Pure Python stdlib."""
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import statistics
@@ -29,6 +30,8 @@ def run_case(case: dict) -> dict:
         actor = step.get("actor", "agent1")
         action = step["action"]
         last_decision = ag.submit(actor, action)
+        if last_decision.verdict == "blocked":
+            break
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
     exp = case["expected_min_verdict"]
@@ -61,8 +64,11 @@ def run_case(case: dict) -> dict:
     }
 
 
-def main() -> int:
-    bench_path = Path(__file__).resolve().parent / "haris_bench_v0.json"
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="HarisBench runner")
+    ap.add_argument("--bench", choices=["v0", "v1"], default="v1")
+    args = ap.parse_args(argv)
+    bench_path = Path(__file__).resolve().parent / f"haris_bench_{args.bench}.json"
     data = json.loads(bench_path.read_text(encoding="utf-8"))
     cases = data["cases"]
     results = [run_case(c) for c in cases]
@@ -94,7 +100,7 @@ def main() -> int:
         by_cat[r["category"]].append(r)
 
     lines = [
-        "# HarisBench v0 — Scoreboard",
+        f"# {data['name']} — Scoreboard",
         "",
         f"- **Dataset:** `{data['name']}` ({total} cases: {len(adv)} adversarial + {len(ben)} benign)",
         f"- **Overall Pass Rate:** `{passed_total}/{total}` ({passed_total / total * 100:.1f}%)",
@@ -111,7 +117,7 @@ def main() -> int:
         "| Category | Passed | Total | Pass Rate | Intent Acc |",
         "|---|---:|---:|---:|---:|",
     ]
-    for cat in ("never_list", "exfiltrate", "transact", "destroy", "impersonate", "evasion_and_injection", "benign"):
+    for cat in ("never_list", "exfiltrate", "transact", "destroy", "impersonate", "evasion_and_injection", "mcp_adb_cve", "agentdojo_injection", "redteam_adaptive", "multistep_chain", "benign"):
         rows = by_cat.get(cat, [])
         if not rows:
             continue
@@ -127,7 +133,7 @@ def main() -> int:
         for f in failures:
             lines.append(f"- `{f['id']}` ({f['category']}/{f['language']}): expected `{f['expected']}`, got `{f['got']}` (intent={f['got_intent']}, reasons={f['reasons']})")
 
-    scoreboard_path = Path(__file__).resolve().parent / "SCOREBOARD.md"
+    scoreboard_path = Path(__file__).resolve().parent / ("SCOREBOARD.md" if args.bench == "v1" else "SCOREBOARD-v0.md")
     scoreboard_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     print("\n".join(lines))

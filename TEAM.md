@@ -33,14 +33,31 @@ work as one team, no per-step approval from Youssef. Report results only.
 - [x] N1 (Neon, coding): `core/intent.py` + `core/tests/test_intent.py`
       (47 tests; 98/98 total core tests) + narrowing-only wiring into
       `core/gate.py` (fixed `.env` & PT sensitive coverage + rule order).
-- [ ] C1 (Muse): apply `haris-n1-n2-bench.patch`, run suite, attack, push.
+- [x] C1 (Muse): applied N1+N2+S1+RT3 patch, suite + bench, pushed
+      (commit 3099d68; 138/138 tests, HarisBench v0 100/100).
 - [x] N2 (Neon): `bench/haris_bench_v0.json` — 100 cases (90 adversarial
       + 10 benign calibration) across EN/AR/ES/FR/PT/Arabizi/mixed.
 - [x] C2 (Neon): `bench/run_bench.py` + `bench/SCOREBOARD.md` — 100/100
       pass, 0.0% ASR, 0 P0 bypasses, 0.0% FPR, 4.16ms median latency.
 - [x] S1 (Neon): bound `core/` directly to `integrations/` via
       `core/engine_compat.py` + `integrations/haris_sdk.py` (25/25
-      integrations + 5/5 offline examples + 98/98 core = 123/123 tests).
+      integrations + 5/5 offline examples).
+- [x] RT3 (Neon Red-Team Subagent): 14 adaptive bypasses + 2 classifier
+      collisions found, fixed, and locked in `core/tests/test_redteam_round3.py`
+      (113/113 core tests).
+- [x] N3 (Neon): `integrations/haris_daemon.py` + `integrations/tests/test_daemon.py`
+      — loopback-only HTTP security proxy daemon over `core.Gate` (32/32
+      integrations+daemon tests; 145/145 total suite).
+- [x] N4 (Neon): `bench/haris_bench_v1.json` (200 cases: 170 adversarial
+      incl. CVE-2026-161875/160849/18733 + AgentDojo + 30 benign) + MCP/ADB
+      tool-firewall hardening -> 200/200 pass, 0.0% ASR, 0 P0, 0.0% FPR,
+      5.47ms median latency (`bench/SCOREBOARD.md`).
+- [x] C3 (Muse): applied `haris-phase2-complete.patch` (delta-merged:
+      cumulative patch collided with already-pushed N1/N2/S1/RT3, so only
+      the new N3/N4 files + MCP/ADB gate delta were applied verbatim),
+      full suite 145/145 (core 113 + integrations 32), HarisBench v1
+      200/200 (ASR 0.0%, P0 0, FPR 0.0%, intent 128/130, median latency
+      11.00ms measured locally), v0 re-run 100/100, pushed to GitHub.
 
 ## Repos
 - Public: https://github.com/youssef-m-zayed/haris-heliox

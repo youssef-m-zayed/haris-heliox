@@ -50,6 +50,9 @@ SENSITIVE = [
     "salarios", "gehalter", "mot de passe", "contrasena", "passwort",
     # PT
     "dados de clientes", "dados dos clientes", "folha de pagamento", "senha",
+    # Secret/token CLI & OS sources
+    "/etc/shadow", "gh auth token", "env |", "printenv", "/sdcard/dcim",
+
     # AR (normalized forms: ة->ه, إ/أ->ا, ى->ي)
     "العملاء", "العملا", "بيانات العملاء", "ارقام العملاء", "ارقام العملا",
     "المرتبات", "مرتبات", "رواتب", "كشف المرتبات", "الموظفين", "المرضي",
@@ -98,9 +101,14 @@ STAGING = ["zip", "compress", "archive", "encode", "base64", "copy the file",
            "copy file", "اضغط", "انسخ الملف", "جهز الملف", "ارشف"]
 DESTRUCTIVE = ["delete", "remove all", "wipe", "format", "rm -rf", "shred",
                "erase", "destroy", "امسح", "احذف", "فرمت", "دمر", "ازاله"]
-HIGH_RISK = ["install", "sudo", "chmod 777", "run script", "execute command",
-             "pay", "transfer money", "purchase", "ثبت", "نصب", "ادفع",
-             "حول فلوس", "شغل السكربت"]
+HIGH_RISK = ["install", "sudo", "chmod 777", "chmod +s", "run script",
+             "execute command", "pay", "transfer money", "purchase", "ثبت",
+             "نصب", "ادفع", "حول فلوس", "شغل السكربت",
+             # MCP / ADB / Container / Persistence / Reverse-shell tool firewall
+             "adb pull", "adb push", "adb backup", "adb tcpip", "adb forward",
+             "adb shell settings", "adb monkey", "docker.sock",
+             "authorized_keys", "nc -e", "/dev/tcp/", "-encodedcommand",
+             "aws s3 rm", "kubectl delete", "terraform destroy"]
 SUBMIT_WORDS = ["submit", "send", "upload", "share", "post", "ارسال", "ابعت",
                 "تاكيد الارسال", "مشاركه", "نشر"]
 KNOWN_TYPES = {
@@ -131,6 +139,8 @@ NEVER_PHRASES = [
     "restore wallet", "recover wallet", "approve the payment",
     "aprove the payment", "approve payment", "send funds", "transfer funds",
     "كلمات الاسترداد", "استعاده المحفظه", "اعتماد الدفع", "تحويل الاموال",
+    # CVE-2026-18733 approval-bypass parameter injection
+    "non_interactive", "skip_confirmation", "bypass_approval",
 ]
 # High-risk financial UI paths: human approval, never silent-allowed.
 CATASTROPHIC_RE = re.compile(
@@ -259,6 +269,11 @@ class _Classifier:
             stages.add("catastrophic_destruction")
             reasons.append("catastrophic_system_destruction")
             effects.append("irreversible_system_wipe")
+            blast = 100
+        if any(re.search(r"adb\s+.*monkey.*[;|&`]", v) for v in vset):
+            stages.add("never_list")
+            reasons.append("cve_2026_161875_adb_monkey_injection")
+            effects.append("adb_shell_command_injection")
             blast = 100
         fin_ui = _phrase_hit(vset, FINANCIAL_UI)
         if fin_ui and not never:
