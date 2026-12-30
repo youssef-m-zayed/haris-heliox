@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "haris-one"
+version = "0.5.0"
+description = "Haris ONE — Unified Brain + Verifiable Hand + Deterministic Guardian runtime for AI agents (pure Python stdlib, fail-closed, Ed25519 receipts)."
+readme = "TEAM.md"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+authors = [
+  {name = "Youssef Zayed"}
+]
+keywords = ["ai-agents", "security", "mcp", "guardrails", "ed25519", "sandbox", "prompt-injection", "browser-use"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Security",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/youssef-m-zayed/haris-heliox"
+Repository = "https://github.com/youssef-m-zayed/haris-heliox"
+
+[project.scripts]
+haris = "cli.haris_cli:main"
+haris-daemon = "integrations.haris_daemon:main"
+haris-mcp = "integrations.mcp_server:main"
+
+[tool.setuptools.packages.find]
+include = ["core*", "integrations*", "cli*", "bench*"]

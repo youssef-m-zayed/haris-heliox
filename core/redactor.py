@@ -38,7 +38,7 @@ _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("npm_token", re.compile(r"\bnpm_[A-Za-z0-9]{20,}\b")),
     ("pypi_token", re.compile(r"\bpypi-[A-Za-z0-9_-]{20,}\b")),
     ("hf_token", re.compile(r"\bhf_[A-Za-z0-9]{20,}\b")),
-    ("google_api_key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
+    ("google_api_key", re.compile(r"\bAIza[0-9A-Za-z_-]{30,40}\b")),
     ("slack_token", re.compile(r"\bx(?:ox[baprs]|app)-[0-9A-Za-z-]{16,}\b")),
     ("jwt", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b")),
     ("ssn", re.compile(r"\b\d{3}-\d{2}-\d{4}\b")),

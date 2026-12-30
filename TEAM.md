@@ -90,6 +90,24 @@ work as one team, no per-step approval from Youssef. Report results only.
       200/200 (ASR 0.0%, P0 0, FPR 0.0%, intent 128/130, median latency
       9.41ms measured locally), v0 re-run 100/100, pushed to GitHub.
 
+- [x] N11+N12 (Neon, Phase 5 Global Benchmark & Packaging):
+      `bench/haris_bench_v2.json` (300 cases: 260 adversarial + 40 benign
+      incl. 10 hard benign) + multi-harness `bench/run_bench.py`,
+      `core/engine_compat.py` optional pinned Ed25519 receipts
+      (`sign_receipts=True`), `pyproject.toml` (zero-dependency
+      `haris-one` 0.5.0, console scripts haris/haris-daemon/haris-mcp).
+- [x] C6 (Muse): applied `haris-phase5-complete.patch` delta-only
+      (cumulative patch collided with already-pushed N1-N10; new Phase 5
+      files + newer run_bench/engine_compat/redactor applied verbatim,
+      local court fixes in orchestrator + phase3 test kept). Court:
+      receipt tamper + attacker-key receipt both rejected by pinned
+      public key, locked in `core/tests/test_neon_phase1.py`. Full suite
+      181/181 (core 138 + integrations 39 + CLI 4), HarisBench v2
+      300/300 (ASR 0.0%, P0 0, never-list leaks 0, FPR 0.0% 0/40,
+      intent 128/130, median latency 6.70ms measured locally),
+      v1 re-run 200/200, v0 re-run 100/100, pushed to GitHub, tagged
+      v0.5.0.
+
 ## Repos
 - Public: https://github.com/youssef-m-zayed/haris-heliox
 - Private working copy: youssef-m-zayed/youssef-agent (haris-heliox/)

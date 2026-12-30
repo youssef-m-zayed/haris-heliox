@@ -1,4 +1,4 @@
-"""S1 Core-to-Surface Engine Adapter: binds core.Gate + AuditLog directly to SDK/MCP/Adapters.
+"""S1 + N12 Core-to-Surface Engine Adapter: binds core.Gate + AuditLog + Ed25519 Receipts to SDK/MCP/Daemon.
 
 Pure Python stdlib, fail-closed, zero legacy haris_v2.py dependency.
 Preserves:
@@ -6,6 +6,7 @@ Preserves:
   - Cryptographic one-time approval binding (action hash + actor + TTL + TOCTOU)
   - Never-list & catastrophic destruction absolute hard-block
   - Signed, hash-chained audit log verification
+  - Optional RFC 8032 Ed25519 execution receipts (pinned to engine public key)
   - Emergency kill switch (blocks every action while active)
 """
 from __future__ import annotations
@@ -16,7 +17,9 @@ import threading
 import time
 
 from .audit import AuditLog
+from .binding import action_hash as canonical_action_hash
 from .gate import AgentGateway, Decision, Gate, HumanGateway
+from .receipts import keypair, make_receipt, verify_receipt
 
 _KIND_TO_TYPE = {
     "exec": "shell",
@@ -29,7 +32,6 @@ def _to_core_action(action: dict) -> dict:
     if not isinstance(action, dict):
         return action
     out = copy.deepcopy(action)
-    # Remove adapter provenance tag (`source: browser_use`) so adapter name isn't misread as an external target
     out.pop("source", None)
     raw_t = out.get("type") if isinstance(out.get("type"), str) else out.get("kind")
     if isinstance(raw_t, str):
@@ -59,15 +61,17 @@ def _decision_to_dict(d: Decision) -> dict:
 
 
 class CoreGateEngine:
-    """Drop-in local engine backed directly by Haris ONE core.Gate + AuditLog."""
+    """Drop-in local engine backed directly by Haris ONE core.Gate + AuditLog + optional Ed25519 receipts."""
 
-    def __init__(self, pack: str | None = None):
+    def __init__(self, pack: str | None = None, *, sign_receipts: bool = False, receipt_seed: bytes | None = None):
         self.pack = pack
+        self._sign_receipts = sign_receipts
         self._lock = threading.RLock()
         self.killed = False
         self._audit_key = secrets.token_bytes(32)
         self._human_key = secrets.token_bytes(32)
         self._token_key = secrets.token_bytes(32)
+        self._receipt_seed, self._receipt_pubkey = keypair(receipt_seed)
         self._keyring = {"k1": self._audit_key}
         self._audit = AuditLog(self._keyring, "k1")
         self._gate = Gate(
@@ -78,52 +82,82 @@ class CoreGateEngine:
         self._agent = AgentGateway(self._gate)
         self._human = HumanGateway(self._gate, "haris_human_channel", self._human_key)
 
+    @property
+    def receipt_public_key_hex(self) -> str:
+        return self._receipt_pubkey.hex()
+
+    def verify_receipt(self, receipt: dict) -> bool:
+        if not isinstance(receipt, dict):
+            return False
+        if receipt.get("public_key") != self.receipt_public_key_hex:
+            return False
+        return verify_receipt(receipt)
+
+    def _audit_head(self) -> str:
+        rows, cp = self._audit.export()
+        if rows:
+            return str(rows[-1].get("hash", cp.get("head", "genesis")))
+        return str(cp.get("head", "genesis"))
+
+    def _attach_receipt(self, res: dict, core_act: dict, actor: str) -> dict:
+        if self._sign_receipts:
+            ah = canonical_action_hash(core_act) if isinstance(core_act, dict) else "0" * 64
+            res["receipt"] = make_receipt(
+                self._receipt_seed,
+                action_hash=ah,
+                decision=res["verdict"],
+                actor=actor,
+                ts=time.time(),
+                audit_head=self._audit_head(),
+            )
+        return res
+
     def decide(self, action: dict, actor: str = "agent") -> dict:
         with self._lock:
+            core_act = _to_core_action(action)
             if self.killed:
                 self._audit.append("decide", actor, "blocked", reasons=["kill_switch_active"])
-                return {
+                return self._attach_receipt({
                     "verdict": "blocked",
                     "risk": 100,
                     "level": "critical",
                     "reasons": ["kill_switch_active"],
                     "reason": "kill_switch_active",
-                }
-            core_act = _to_core_action(action)
+                }, core_act, actor)
             d = self._agent.submit(actor, core_act)
-            return _decision_to_dict(d)
+            return self._attach_receipt(_decision_to_dict(d), core_act, actor)
 
     def approve(self, token: str, action: dict, actor: str = "agent") -> dict:
         """Human approves a pending approval_id, then redeems one-time HMAC token against exact action+actor."""
         with self._lock:
+            core_act = _to_core_action(action)
             if self.killed:
-                return {
+                return self._attach_receipt({
                     "verdict": "blocked",
                     "risk": 100,
                     "level": "critical",
                     "reasons": ["kill_switch_active"],
                     "reason": "kill_switch_active",
-                }
+                }, core_act, actor)
             if not isinstance(token, str) or not token.strip():
-                return {
+                return self._attach_receipt({
                     "verdict": "blocked",
                     "risk": 100,
                     "level": "critical",
                     "reasons": ["empty_approval_token"],
                     "reason": "empty_approval_token",
-                }
+                }, core_act, actor)
             ok, hmac_or_err = self._human.approve(token)
             if not ok:
-                return {
+                return self._attach_receipt({
                     "verdict": "blocked",
                     "risk": 100,
                     "level": "critical",
                     "reasons": [str(hmac_or_err)],
                     "reason": str(hmac_or_err),
-                }
-            core_act = _to_core_action(action)
+                }, core_act, actor)
             d = self._agent.execute(actor, token, hmac_or_err, core_act)
-            return _decision_to_dict(d)
+            return self._attach_receipt(_decision_to_dict(d), core_act, actor)
 
     def kill(self) -> dict:
         with self._lock:

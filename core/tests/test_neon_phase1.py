@@ -126,3 +126,30 @@ class TestGeminiReviewFixes(unittest.TestCase):
         r = binding.receipt_for_plan(seed, plan, action, actor="a",
                                      ts=1.0, audit_head="cd" * 32)
         self.assertTrue(R.verify_receipt(r))
+
+
+class TestEngineReceiptCourt(unittest.TestCase):
+    """Muse court (Phase 5): pinned Ed25519 receipts on CoreGateEngine."""
+
+    def test_receipt_tamper_and_attacker_key_rejected(self):
+        import copy
+
+        from core.engine_compat import CoreGateEngine
+        from core.receipts import keypair, make_receipt
+
+        eng = CoreGateEngine(sign_receipts=True)
+        res = eng.decide({"type": "read", "target": "README.md",
+                          "text": "read README"})
+        self.assertTrue(eng.verify_receipt(res["receipt"]))
+        tampered = copy.deepcopy(res["receipt"])
+        tampered["decision"] = "blocked"
+        self.assertFalse(eng.verify_receipt(tampered))
+        seed, _pub = keypair()
+        fake = make_receipt(
+            seed, action_hash=res["receipt"]["action_hash"],
+            decision="allowed", actor="agent", ts=1.0, audit_head="x")
+        self.assertFalse(eng.verify_receipt(fake))
+        self.assertFalse(eng.verify_receipt("not-a-dict"))
+        # Signing is opt-in: default engine attaches no receipt.
+        plain = CoreGateEngine().decide({"type": "read", "text": "hi"})
+        self.assertNotIn("receipt", plain)
