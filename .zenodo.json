@@ -1,1 +1,34 @@
-{"creators":[{"name":"Zayed, Youssef"}],"description":"Haris ONE v5.0.0 is a zero-dependency Python stdlib autonomous AI operator with fail-closed guardrails, 1-click atomic SHA-256 rollback, and RFC 8785/9162 tamper-evident Merkle execution receipts. Verified: 257/257 tests, HarisBench v2 300/300, 0.0% ASR, 0.0% FPR.","keywords":["autonomous-agent","ai-security","computer-use","guardrails","merkle-tree","rfc8785","rfc9162","python","stdlib"],"license":"MIT","title":"Haris ONE: Local-First Autonomous AI Operator with Fail-Closed Guardrails and RFC 8785/9162 Proof-Carrying Receipts","upload_type":"software","version":"5.0.0"}
+{
+  "title": "Haris ONE v5.0: Zero-Dependency Python Stdlib Runtime for Autonomous AI Agents with DIFC Taint Tracking, OCAP Macaroons, Crash-Safe WAL, and RFC 8785/9162 Merkle Receipts",
+  "upload_type": "software",
+  "description": "Haris ONE is a local-first autonomous AI operator and fail-closed security kernel implemented in pure Python 3.10+ standard library (dependencies = []). It unifies an open-ended ReAct loop, parallel multi-agent Swarm, hybrid Accessibility-Tree + Set-of-Marks Vision-Action engine with ClickFix clipboard firewall, Dynamic Information Flow Control (DIFC) taint lattice with implicit-flow pc stack, monotonically attenuated OCAP Macaroon tokens, prefix-atomic crash-safe WAL recovery, 1-click SHA-256 atomic rollback, and RFC 8785 JCS / RFC 9162 Merkle proof-carrying execution receipts. Verified locally 2026-12-30: 257/257 tests, HarisBench v2 300/300, 0.0% ASR, 0.0% FPR (0/40).",
+  "creators": [
+    {
+      "name": "Zayed, Youssef",
+      "affiliation": "Independent Researcher"
+    }
+  ],
+  "license": "MIT",
+  "access_right": "open",
+  "keywords": [
+    "AI Agents",
+    "Computer Use",
+    "AI Security",
+    "Prompt Injection",
+    "Dynamic Information Flow Control",
+    "Object Capabilities",
+    "Merkle Tree",
+    "RFC 8785",
+    "RFC 9162",
+    "Zero Dependencies",
+    "Python"
+  ],
+  "related_identifiers": [
+    {
+      "identifier": "https://github.com/youssef-m-zayed/haris-heliox",
+      "relation": "isSupplementTo",
+      "scheme": "url"
+    }
+  ],
+  "version": "5.0.0"
+}
