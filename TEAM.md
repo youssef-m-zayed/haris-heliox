@@ -59,6 +59,21 @@ work as one team, no per-step approval from Youssef. Report results only.
       200/200 (ASR 0.0%, P0 0, FPR 0.0%, intent 128/130, median latency
       11.00ms measured locally), v0 re-run 100/100, pushed to GitHub.
 
+- [x] N5+N6+N7 (Neon, Phase 3 Brain+Hand+Guardian):
+      `core/redactor.py` (pre-egress local redactor) +
+      `core/orchestrator.py` (Gate -> Policy -> TOCTOU -> OOB consent ->
+      Hand -> Redactor -> Ed25519 receipt) +
+      `core/tests/test_phase3_brain_hand_guard.py`.
+- [x] C4 (Muse): applied `haris-phase3-complete.patch` delta-only
+      (cumulative patch collided with already-pushed N1-N4; only the 3 new
+      Phase 3 files + `core/__init__.py` exports applied verbatim), court
+      found Hand exceptions propagated raw secrets to the Brain, fixed with
+      redacted fail-closed error outcome + permanent test. Full suite
+      155/155 (core 123 + integrations 32), HarisBench v1 200/200
+      (ASR 0.0%, P0 0, FPR 0.0%, intent 128/130, median latency 9.29ms
+      measured locally), v0 re-run 100/100, pushed to GitHub.
+      Known redactor limit: spaced/base64-split secrets are not scrubbed.
+
 ## Repos
 - Public: https://github.com/youssef-m-zayed/haris-heliox
 - Private working copy: youssef-m-zayed/youssef-agent (haris-heliox/)
