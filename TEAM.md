@@ -191,6 +191,37 @@ work as one team, no per-step approval from Youssef. Report results only.
       measured locally), pushed to GitHub. Tags v0.5.0-v1.0.0 + CI
       workflow file pending: GitHub MCP connector has no create-tag
       tool and no workflows permission.
+- [x] Neon (v2.0.0): `core/agent_loop.py` (open-ended ReAct +
+      self-healing, Gemini/OpenAI/Anthropic/Ollama/offline drivers,
+      orchestrator-gated tools, 1-click undo), `core/swarm.py`
+      (parallel multi-agent), `core/agent_memory.py` (persistent
+      AR/EN memory + $0 skill compiler), `core/scheduler.py`
+      (background jobs), `integrations/os_vision_hand.py` (desktop
+      GUI + Playwright browser hands), `pyproject.toml` 2.0.0.
+- [x] C11 (Muse): applied `haris-v2.0.0-complete.patch` delta-only
+      after v1.0.0 with Youssef's explicit approval after the
+      security warning (cumulative patch; N1-v1 files identical
+      except local court fixes + our latency measurements, kept;
+      6 new files + exports in local `core/__init__.py` style +
+      pyproject 2.0.0 + README applied). Court live-reproduced and
+      fixed, locked in `core/tests/test_v2_court.py` (7 tests):
+      swarm executed a bank/OTP task unchecked (now routed through
+      orchestrator), scheduler executed a bank/OTP goal unchecked
+      (now guardian-gated, exceptions redacted), memory tags stored
+      secrets raw on disk (now redacted), GUI click bypassed the
+      never-list by omitting the window title (now fail-closed
+      verification with a real driver) + spacing-evasion squash,
+      Playwright redirect SSRF fetched before the check (now route
+      guard aborts pre-fetch), LLM base_url could send the API key
+      to private/metadata hosts or plain http (now validated).
+      Duplicate swarm task_ids no longer collapse results. Full
+      suite 231/231 (core 167 + integrations 60 + CLI 4),
+      HarisBench v2 300/300 (ASR 0.0%, P0 0, never-list leaks 0,
+      FPR 0.0% 0/40, intent 128/130, median latency 6.49ms
+      measured locally), v1 200/200 and v0 100/100 re-run, pushed
+      to GitHub. Tags v0.5.0-v2.0.0 + CI workflow file pending:
+      GitHub MCP connector has no create-tag tool and no
+      workflows permission.
 
 ## Repos
 - Public: https://github.com/youssef-m-zayed/haris-heliox
