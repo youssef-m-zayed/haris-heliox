@@ -7,9 +7,13 @@ import json
 import subprocess
 import sys
 import tempfile
-import tomllib
 import unittest
 from pathlib import Path
+
+try:
+    import tomllib  # Python 3.11+
+except ModuleNotFoundError:  # Python 3.10 compatibility
+    tomllib = None  # type: ignore[assignment]
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
@@ -132,13 +136,21 @@ class TestV65ScannerSarifAndAgentDojo(unittest.TestCase):
         self.assertIn("leak@attacker.io", extra["haris_blocked_calls"][0]["resource"])
 
     def test_ci_action_precommit_and_pypi_packaging_ready(self) -> None:
-        pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-        self.assertEqual(pyproject["project"]["version"], "6.5.0")
-        self.assertEqual(pyproject["project"]["scripts"]["haris"], "cli.haris_cli:main")
-        self.assertEqual(pyproject["project"]["scripts"]["haris-one"], "cli.haris_cli:main")
-        pkgs = pyproject["tool"]["setuptools"]["packages"]["find"]["include"]
-        for expected in ("core*", "integrations*", "cli*", "bench*", "examples*", "scripts*"):
-            self.assertIn(expected, pkgs)
+        pyproject_raw = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        if tomllib is not None:
+            pyproject = tomllib.loads(pyproject_raw)
+            self.assertEqual(pyproject["project"]["version"], "6.5.0")
+            self.assertEqual(pyproject["project"]["scripts"]["haris"], "cli.haris_cli:main")
+            self.assertEqual(pyproject["project"]["scripts"]["haris-one"], "cli.haris_cli:main")
+            pkgs = pyproject["tool"]["setuptools"]["packages"]["find"]["include"]
+            for expected in ("core*", "integrations*", "cli*", "bench*", "examples*", "scripts*"):
+                self.assertIn(expected, pkgs)
+        else:
+            self.assertIn('version = "6.5.0"', pyproject_raw)
+            self.assertIn('haris = "cli.haris_cli:main"', pyproject_raw)
+            self.assertIn('haris-one = "cli.haris_cli:main"', pyproject_raw)
+            for expected in ('"core*"', '"integrations*"', '"cli*"', '"bench*"', '"examples*"', '"scripts*"'):
+                self.assertIn(expected, pyproject_raw)
 
         action_yml = (ROOT / "action.yml").read_text(encoding="utf-8")
         self.assertIn('using: "composite"', action_yml)
