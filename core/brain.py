@@ -506,6 +506,8 @@ class HarisBrain:
             return RemoteLLMPlanner("gemini")
         if os.environ.get("OPENAI_API_KEY"):
             return RemoteLLMPlanner("openai")
+        if os.environ.get("HARIS_OLLAMA_MODEL") or os.environ.get("HARIS_OLLAMA_URL"):
+            return RemoteLLMPlanner("ollama")
         return self._offline
 
     def plan(self, goal: str) -> ExecutionPlan:
@@ -640,6 +642,9 @@ class HarisBrain:
             if not ok_hr:
                 status = "partial"
                 break
+
+        if plan.steps and all(s.hand == "noop" for s in plan.steps) and status == "completed":
+            status = "needs_clarification"
 
         if undo_handles:
             self._undo_registry[task_id] = CompositeRollbackHandle(tx_id=task_id, handles=undo_handles)

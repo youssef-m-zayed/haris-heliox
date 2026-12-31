@@ -120,6 +120,47 @@ class HelioxLLMDecider:
         self.total_calls = 0
         self.last_provider_used: Optional[str] = None
 
+    def classify_goal(self, goal: str) -> Dict[str, Any]:
+        """LLM-first routing: understand the goal in any phrasing/language.
+
+        Returns {"surface": desktop|phone|workspace, "app": str, "provider": str}
+        or {} when the model is unavailable/unparseable (caller falls back).
+        Keyword lists must never be the primary router.
+        """
+        prompt = (
+            "Classify this user goal for a PC/phone/files operator. "
+            "The goal may be Arabic (Egyptian dialect), English, or mixed, "
+            "in any phrasing. Reply ONLY with JSON: "
+            '{"surface": "desktop"|"phone"|"workspace", "app": "<app name or empty>"}. '
+            "desktop = open/click/type in PC apps or browser; "
+            "phone = Android phone actions; "
+            "workspace = files, code, reports, search in folders.\n"
+            f"GOAL: {goal}"
+        )
+        self.total_calls += 1
+        resp = self.gateway.complete(
+            prompt,
+            system_prompt="You are a precise intent router. Output JSON only.",
+            auto_escalate=False,
+        )
+        if not (resp.ok and resp.content):
+            return {}
+        parsed = parse_llm_action_json(resp.content) if '"kind"' in resp.content else None
+        if parsed is None:
+            text = resp.content.strip()
+            start, end = text.find("{"), text.rfind("}")
+            if start < 0 or end <= start:
+                return {}
+            try:
+                parsed = json.loads(text[start : end + 1])
+            except json.JSONDecodeError:
+                return {}
+        surface = str(parsed.get("surface") or "").strip().lower()
+        if surface not in ("desktop", "phone", "workspace"):
+            return {}
+        self.last_provider_used = resp.provider
+        return {"surface": surface, "app": str(parsed.get("app") or ""), "provider": resp.provider}
+
     def __call__(self, goal: str, context_map: str, history: List[Dict[str, Any]]) -> Dict[str, Any]:
         prompt = (
             f"GOAL: {goal}\n\n"
