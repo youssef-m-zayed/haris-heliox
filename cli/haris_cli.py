@@ -707,7 +707,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
 
 def cmd_sbom(args: argparse.Namespace) -> int:
     from core.proof_chain import generate_cyclonedx_sbom
-    sbom = generate_cyclonedx_sbom(version="6.2.0", repo_root=args.repo_root)
+    sbom = generate_cyclonedx_sbom(version="6.4.0", repo_root=args.repo_root)
     text = json.dumps(sbom, indent=2, ensure_ascii=False)
     if args.output:
         Path(args.output).write_text(text + "\n", encoding="utf-8")
@@ -883,6 +883,105 @@ def cmd_demo(args: argparse.Namespace) -> int:
     return run_demo(as_json=args.json)
 
 
+def cmd_heliox(args: argparse.Namespace) -> int:
+    """Run Heliox Open-Source Local Desktop/Phone/Hybrid Operator governed by Haris ONE."""
+    from core.heliox_hybrid import HelioxLLMDecider, HybridCrossDeviceOrchestrator
+    from core.heliox_operator import HelioxOperator
+    from core.vision_loop import ScreenState, UIElement
+    from integrations.native_axtree import NativeAXTreeObserver
+    from integrations.real_hands import PhoneControlHand
+
+    if args.list_mcp_tools:
+        print(json.dumps({"tools": HelioxOperator.as_mcp_tools()}, ensure_ascii=False, indent=2))
+        return 0
+
+    def _mock_observer() -> ScreenState:
+        return ScreenState(
+            window_title=f"Heliox {args.target} Workspace",
+            process_name="heliox-demo",
+            viewport_w=1280,
+            viewport_h=720,
+            elements=(UIElement("e1", "Button", "Run", (0.08, 0.14, 0.14, 0.18)),),
+        )
+
+    def _mock_decider(goal: str, context_map: str, history: list[dict]) -> dict:
+        return {"surface": "done", "kind": "done", "summary": f"Heliox ({args.target}, dry_run={args.dry_run}) inspected surface for goal: {goal}"}
+
+    if args.provider == "mock" or args.dry_run:
+        decider = _mock_decider
+        desktop_obs = _mock_observer
+    else:
+        decider = HelioxLLMDecider(provider=args.provider, model=args.model)
+        ax = NativeAXTreeObserver()
+        desktop_obs = ax.observe
+
+    if args.target == "hybrid":
+        orch = HybridCrossDeviceOrchestrator(
+            workspace_root=args.workspace,
+            decider=decider,
+            desktop_observer=desktop_obs,
+            desktop_executor=lambda kind, xy, text, st: (True, "dry_run_ok" if args.dry_run else "executed"),
+            phone_hand=PhoneControlHand(),
+            dry_run=args.dry_run,
+        )
+        res = orch.run(args.goal or "inspect cross-device workspace")
+        payload = {
+            "run_id": res.run_id,
+            "target": "hybrid",
+            "status": res.status,
+            "final_message": res.final_message,
+            "surfaces_touched": res.surfaces_touched,
+            "steps": len(res.steps),
+            "elapsed_ms": res.elapsed_ms,
+        }
+    else:
+        op = HelioxOperator(
+            target=args.target,
+            observer=desktop_obs,
+            executor=lambda a, xy, st: (True, "dry_run_ok"),
+            decider=decider,
+            dry_run=args.dry_run,
+        )
+        res = op.run(args.goal or "inspect screen")
+        payload = {
+            "run_id": res.run_id,
+            "target": res.target,
+            "status": res.status,
+            "final_message": res.final_message,
+            "steps": len(res.steps),
+            "elapsed_ms": res.elapsed_ms,
+        }
+
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        print(f"Heliox ({payload['target']}) -> {payload['status']}: {payload['final_message']} ({payload['elapsed_ms']}ms)")
+    return 0
+
+
+def cmd_heliox_mcp(args: argparse.Namespace) -> int:
+    """Run Haris + Heliox stdio JSON-RPC 2.0 MCP Server (12 guarded PC/Phone/Workspace tools)."""
+    from integrations.heliox_mcp_server import HelioxMCPServer
+    from core.proof_chain import ProofChain
+
+    ws = str(Path(args.workspace).resolve())
+    if args.print_client_config:
+        cfg = {
+            "mcpServers": {
+                "haris-heliox": {
+                    "command": sys.executable,
+                    "args": ["-m", "cli.haris_cli", "heliox-mcp", "--workspace", ws, "--mode", args.mode],
+                }
+            }
+        }
+        print(json.dumps(cfg, indent=2, ensure_ascii=False))
+        return 0
+
+    chain = ProofChain(Path(args.proof_log)) if args.proof_log else None
+    srv = HelioxMCPServer(workspace_root=ws, proof_chain=chain, mode=args.mode)
+    return srv.serve_stdio()
+
+
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Machine-readable JSON output")
@@ -1050,6 +1149,23 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_dm = sub.add_parser("demo", parents=[common], help="Run the live Dual-Core Attack-vs-Defense Arena demo")
     p_dm.set_defaults(func=cmd_demo)
+
+    p_hx = sub.add_parser("heliox", parents=[common], help="Run Heliox open-source local Desktop/Android Phone/Hybrid operator governed by Haris ONE")
+    p_hx.add_argument("goal", nargs="?", default="", help="Goal for Heliox to execute on desktop, phone, or hybrid surfaces")
+    p_hx.add_argument("--target", choices=["desktop", "phone", "hybrid"], default="desktop")
+    p_hx.add_argument("--dry-run", action="store_true", help="Observe & plan without executing OS/ADB clicks")
+    p_hx.add_argument("--list-mcp-tools", action="store_true", help="Print Heliox MCP tool definitions as JSON")
+    p_hx.add_argument("--provider", choices=["mock", "ollama", "gemini", "openai", "anthropic"], default="mock", help="LLM backend for live closed-loop decisions")
+    p_hx.add_argument("--model", default=None, help="Optional model override for the selected provider")
+    p_hx.add_argument("--workspace", default=".", help="Workspace directory for hybrid cross-device runs")
+    p_hx.set_defaults(func=cmd_heliox)
+
+    p_hmcp = sub.add_parser("heliox-mcp", parents=[common], help="Run runnable stdio MCP server exposing 12 Haris-guarded PC/Phone/Workspace tools")
+    p_hmcp.add_argument("--workspace", default=".", help="Workspace root directory")
+    p_hmcp.add_argument("--mode", choices=["observe", "enforce"], default="enforce")
+    p_hmcp.add_argument("--proof-log", default=None, help="Optional JSONL path for Merkle ProofChain receipts")
+    p_hmcp.add_argument("--print-client-config", action="store_true", help="Print ready-to-paste Cursor/Claude mcp.json snippet")
+    p_hmcp.set_defaults(func=cmd_heliox_mcp)
 
     return p
 

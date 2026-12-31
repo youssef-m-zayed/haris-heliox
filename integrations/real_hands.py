@@ -968,6 +968,145 @@ class PhoneControlHand:
             data={"size_bytes": len(raw), "sha256": res.data["sha256"], "is_png": True, "saved_path": saved_path},
         )
 
+    _ALLOWED_KEYS = {
+        "HOME": "KEYCODE_HOME",
+        "BACK": "KEYCODE_BACK",
+        "ENTER": "KEYCODE_ENTER",
+        "RECENTS": "KEYCODE_APP_SWITCH",
+        "TAB": "KEYCODE_TAB",
+        "DEL": "KEYCODE_DEL",
+    }
+
+    def dump_ui_tree(self, *, screen_w: int = 1080, screen_h: int = 2400) -> HandResult:
+        """Dump live Android accessibility hierarchy via uiautomator (argv-only, zero shell)."""
+        from core.heliox_operator import format_compact_screen_map, parse_android_uiautomator_xml
+        res = self._exec(["adb", "exec-out", "uiautomator", "dump", "/dev/tty"], op="dump_ui_tree")
+        if not res.ok:
+            return res
+        raw_xml = str(res.data.get("stdout", "") if isinstance(res.data, dict) else (res.data or ""))
+        xml_start = raw_xml.find("<?xml")
+        if xml_start < 0:
+            xml_start = raw_xml.find("<hierarchy")
+        clean_xml = raw_xml[xml_start:] if xml_start >= 0 else raw_xml
+        xml_end = clean_xml.rfind("</hierarchy>")
+        if xml_end >= 0:
+            clean_xml = clean_xml[: xml_end + len("</hierarchy>")]
+        state = parse_android_uiautomator_xml(clean_xml, screen_w=screen_w, screen_h=screen_h)
+        return HandResult(
+            True,
+            "phone",
+            "dump_ui_tree",
+            "completed",
+            data={
+                "package": state.process_name,
+                "element_count": len(state.elements),
+                "structural_hash": state.structural_hash(),
+                "compact_map": format_compact_screen_map(state),
+                "elements": [
+                    {"id": e.element_id, "role": e.role, "name": e.name, "cx": int(round(e.center_norm()[0] * state.viewport_w)), "cy": int(round(e.center_norm()[1] * state.viewport_h))}
+                    for e in state.elements
+                ],
+            },
+        )
+
+    def tap_text(self, query: str, *, exact: bool = False) -> HandResult:
+        """Find visible Android element by text/content-desc and tap its center (Never-List guarded)."""
+        from core.vision_loop import NeverWindowGuard
+        if not query or len(query) > 120:
+            return HandResult(False, "phone", "tap_text", "invalid_query")
+        tree_res = self.dump_ui_tree()
+        if not tree_res.ok:
+            return tree_res
+        pkg = str(tree_res.data.get("package", ""))
+        blocked, reason = NeverWindowGuard.is_blocked(pkg, pkg)
+        if blocked:
+            return HandResult(False, "phone", "tap_text", reason)
+        q_low = query.strip().lower()
+        for el in tree_res.data.get("elements", []):
+            name = str(el.get("name", "")).strip().lower()
+            matched = (name == q_low) if exact else (q_low in name)
+            if matched:
+                cx, cy = int(el["cx"]), int(el["cy"])
+                tap_res = self.tap(cx, cy)
+                if tap_res.ok:
+                    return HandResult(
+                        True,
+                        "phone",
+                        "tap_text",
+                        "completed",
+                        data={"matched_element": el["id"], "matched_text": el["name"], "xy": [cx, cy]},
+                    )
+                return tap_res
+        return HandResult(False, "phone", "tap_text", f"element_not_found:{query}")
+
+    def type_text(self, text: str) -> HandResult:
+        """Safe argv-only Android text entry (blocks ClickFix/control chars)."""
+        from core.vision_loop import ClipboardFirewall
+        if not text or len(text) > 500 or any(ord(c) < 32 for c in text):
+            return HandResult(False, "phone", "type_text", "invalid_or_control_chars_in_text")
+        ok_clip, reason = ClipboardFirewall().check_paste(text)
+        if not ok_clip:
+            return HandResult(False, "phone", "type_text", reason)
+        safe_arg = text.replace(" ", "%s")
+        return self._exec(["adb", "shell", "input", "text", safe_arg], op="type_text")
+
+    def swipe(self, x1: int, y1: int, x2: int, y2: int, *, duration_ms: int = 300) -> HandResult:
+        """Bounded swipe gesture via argv-only adb."""
+        for v in (x1, y1, x2, y2):
+            if isinstance(v, bool) or not isinstance(v, int) or not (0 <= v <= 10000):
+                return HandResult(False, "phone", "swipe", "invalid_coordinates")
+        dur = max(50, min(int(duration_ms), 2000))
+        return self._exec(
+            ["adb", "shell", "input", "swipe", str(x1), str(y1), str(x2), str(y2), str(dur)],
+            op="swipe",
+        )
+
+    def scroll(self, direction: str = "down", *, screen_w: int = 1080, screen_h: int = 2400) -> HandResult:
+        """Safe scroll capped at 50% of screen axis."""
+        cx = screen_w // 2
+        cy = screen_h // 2
+        dy = int(screen_h * 0.25)
+        dx = int(screen_w * 0.25)
+        d = direction.lower().strip()
+        if d == "down":
+            return self.swipe(cx, cy + dy, cx, cy - dy)
+        if d == "up":
+            return self.swipe(cx, cy - dy, cx, cy + dy)
+        if d == "left":
+            return self.swipe(cx + dx, cy, cx - dx, cy)
+        if d == "right":
+            return self.swipe(cx - dx, cy, cx + dx, cy)
+        return HandResult(False, "phone", "scroll", f"invalid_direction:{direction}")
+
+    def press_key(self, key: str) -> HandResult:
+        """Press an allowlisted Android navigation key."""
+        code = self._ALLOWED_KEYS.get(key.upper().strip())
+        if not code:
+            return HandResult(False, "phone", "press_key", f"disallowed_key:{key}")
+        return self._exec(["adb", "shell", "input", "keyevent", code], op="press_key")
+
+    def list_notifications(self, *, max_items: int = 20) -> HandResult:
+        """Read Android notification titles/text with automatic OTP & secret redaction."""
+        res = self._exec(["adb", "shell", "dumpsys", "notification", "--noredact"], op="list_notifications")
+        if not res.ok:
+            return res
+        raw = str(res.data.get("stdout", "") if isinstance(res.data, dict) else (res.data or ""))
+        items: list[dict[str, str]] = []
+        cur_pkg = ""
+        for line in raw.splitlines():
+            s = line.strip()
+            if "pkg=" in s:
+                m_pkg = re.search(r"pkg=([a-zA-Z0-9_.]+)", s)
+                if m_pkg:
+                    cur_pkg = m_pkg.group(1)
+            elif "android.title=" in s or "android.text=" in s:
+                cleaned = re.sub(r"\b\d{4,8}\b", "[OTP_REDACTED]", s)
+                items.append({"package": cur_pkg, "entry": cleaned[:200]})
+                if len(items) >= max_items:
+                    break
+        redacted, rcnt = _redact_data({"notifications": items, "count": len(items)}, redact_pii=True)
+        return HandResult(True, "phone", "list_notifications", "completed", data=redacted, redaction_count=rcnt)
+
 
 # ---------------------------------------------------------------------------
 # 4. WorkspaceCommandHand (Real Safe git/find/wc backed by HarisSandboxRunner)

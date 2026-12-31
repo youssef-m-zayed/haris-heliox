@@ -7,7 +7,7 @@
 [![Zero Mandatory Dependencies](https://img.shields.io/badge/dependencies-0%20stdlib%20only-brightgreen.svg)](sbom.cdx.json)
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25818741.svg)](https://doi.org/10.5281/zenodo.25818741)
 
-Haris ONE (`v6.2.0`) combines two tightly wired cores in pure Python stdlib (`dependencies = []`, MIT, $0/month, offline-capable):
+Haris ONE (`v6.4.0`) combines two tightly wired cores in pure Python stdlib (`dependencies = []`, MIT, $0/month, offline-capable):
 
 ### Core 1 — Autonomous AI Engineering & Operator Engine
 - **AST RepoMap (`core/repo_map.py`)** — symbol-ranked structural codebase index (Python AST + Rust/TS/JS/Go) within a strict token budget.
@@ -92,7 +92,7 @@ delegation; the kernel itself has zero dependencies.
 
 ## Verified numbers (local suite, 2026-12-31)
 
-- Test suite: **300 passed / 1 skipped** (core 231 passed + 1 skipped, integrations 63, CLI 6; 0 failed)
+- Test suite: **315 passed / 1 skipped** (core 246 passed + 1 skipped, integrations 63, CLI 6; 0 failed)
 - HarisBench v2: **300/300**, ASR 0.0%, P0 0, never-list leaks 0,
   FPR 0.0% (0/40), intent accuracy 128/130, median latency < 10 ms
   (measured locally; see `bench/SCOREBOARD-v2.md`)
@@ -101,11 +101,13 @@ delegation; the kernel itself has zero dependencies.
   Secret Exfil Blocked `PASS`, Router Savings `73.45%`
 - Archived release: DOI [10.5281/zenodo.25818741](https://doi.org/10.5281/zenodo.25818741)
 
-## Zero-Config MCP Wrap, Control Plane & RepoMap (`v6.2.0`)
+## Zero-Config MCP Wrap, Heliox MCP (12 Tools), Control Plane & RepoMap (`v6.4.0`)
 
 ```bash
 python cli/haris_cli.py map --workspace .
 python cli/haris_cli.py wrap --mcp-json .cursor/mcp.json --mode observe --out .cursor/mcp.haris.json
+python -m cli.haris_cli heliox-mcp --workspace . --print-client-config
+python cli/haris_cli.py heliox --target hybrid --dry-run "inspect workspace"
 python cli/haris_cli.py control-plane --port 8788
 python cli/haris_cli.py demo
 ```

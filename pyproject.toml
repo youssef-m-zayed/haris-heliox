@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "haris-one"
-version = "6.2.0"
+version = "6.4.0"
 description = "Haris ONE — Dual-Core Autonomous AI Runtime & Deterministic Safety Kernel: Plan-vs-Act DRIFT isolation, AST RepoMap, Cascading Model Router, Durable Replay, MCP 2026 Security Gateway, SHA-256 Rollback, and RFC 8785/9162 Merkle Receipts (pure Python stdlib, zero dependencies)."
 readme = "README.md"
 license = "MIT"

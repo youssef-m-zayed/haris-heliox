@@ -287,6 +287,7 @@ def make_studio_server(
         raise ValueError(f"Refusing non-loopback bind host '{host}'")
     brain = HarisBrain(workspace_root=workspace_root, backend=backend)
     swarm = HarisSwarm(max_workers=4)
+    heliox_state = {"preempted": False, "last_status": "idle", "version": "6.4.0"}
     compiler = SkillCompiler()
     scheduler = HarisScheduler(lambda g: brain.run(g, dry_run=True).to_dict())
     op_key = (operator_key or os.environ.get("HARIS_OPERATOR_KEY") or secrets.token_hex(24)).strip()
@@ -361,7 +362,7 @@ def make_studio_server(
             if path == "/api/recipes":
                 self._send_json(200, {"recipes": list_recipes()})
                 return
-            if path in ("/api/history", "/api/skills", "/api/schedule", "/api/sbom"):
+            if path in ("/api/history", "/api/skills", "/api/schedule", "/api/sbom", "/api/heliox/status", "/api/heliox/mcp-tools"):
                 if not _check_key(self.headers.get("X-Haris-Operator-Key")):
                     self._send_json(403, {"ok": False, "reason": "invalid_or_missing_operator_key"})
                     return
@@ -375,7 +376,20 @@ def make_studio_server(
                     self._send_json(200, {"jobs": scheduler.list_jobs()})
                     return
                 if path == "/api/sbom":
-                    self._send_json(200, generate_cyclonedx_sbom(version="3.0.0", repo_root=ROOT))
+                    self._send_json(200, generate_cyclonedx_sbom(version="6.4.0", repo_root=ROOT))
+                    return
+                if path == "/api/heliox/status":
+                    from core.os_isolation import probe_os_sandbox
+                    probe = probe_os_sandbox(fail_closed=True)
+                    self._send_json(200, {
+                        "ok": True,
+                        "heliox": dict(heliox_state),
+                        "os_sandbox": {"status": probe.status, "os": probe.os_name, "landlock_abi": probe.landlock_abi},
+                    })
+                    return
+                if path == "/api/heliox/mcp-tools":
+                    from integrations.heliox_mcp_server import build_heliox_mcp_tool_specs
+                    self._send_json(200, {"ok": True, "tools": build_heliox_mcp_tool_specs()})
                     return
             self._send_json(404, {"error": "not_found"})
 
@@ -432,6 +446,11 @@ def make_studio_server(
                     "speedup_ratio": summary.speedup_ratio,
                     "results": [{"task_id": r.task_id, "ok": r.ok, "elapsed_ms": r.elapsed_ms, "error": r.error} for r in summary.results],
                 })
+                return
+            if path == "/api/heliox/preempt":
+                heliox_state["preempted"] = bool(body.get("preempted", True))
+                heliox_state["last_status"] = "human_preempted" if heliox_state["preempted"] else "resumed"
+                self._send_json(200, {"ok": True, "heliox": dict(heliox_state)})
                 return
             self._send_json(404, {"error": "not_found"})
 
