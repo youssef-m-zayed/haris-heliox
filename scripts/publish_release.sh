@@ -28,7 +28,7 @@ gh repo edit "${REPO}" \
 echo "[4/4] Creating GitHub Release ${TAG} with CycloneDX 1.6 SBOM..."
 gh release create "${TAG}" sbom.cdx.json \
   --repo "${REPO}" \
-  --title "Haris ONE v5.0.0 (MIT) — Zero-Dependency AI Agent Kernel & Runtime" \
-  --notes-file docs/WHITEPAPER.md
+  --title "Haris ONE v5.0.0 (MIT) — the guardian above any AI agent" \
+  --notes-file docs/RELEASE-NOTES-v5.0.0.md
 
 echo "Done! Release ${TAG} published on https://github.com/${REPO}/releases/tag/${TAG}"

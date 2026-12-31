@@ -80,6 +80,17 @@ class TestHarisCLI(unittest.TestCase):
         self.assertGreaterEqual(len(data["steps"]), 1, out)
         self.assertEqual(data["steps"][0]["tool"], "audit_repo")
 
+    def test_guardian_demo_readme_command(self):
+        # Regression: first command a new user runs must complete and block.
+        import subprocess
+        proc = subprocess.run(
+            [sys.executable, os.path.join(ROOT, "examples", "guardian_demo.py")],
+            capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("BLOCKED", proc.stdout)
+        self.assertIn("DEMO COMPLETE", proc.stdout)
+
     def test_up_refuses_non_loopback(self):
         code, out = self._run(["up", "--host", "0.0.0.0", "--json"])
         self.assertEqual(code, 2)

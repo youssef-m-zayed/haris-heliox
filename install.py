@@ -54,10 +54,10 @@ def main(argv: list[str] | None = None) -> int:
             print("Note: editable pip install skipped/failed; you can still run directly via python3 cli/haris_cli.py")
 
     print("\nQuickstart Commands:")
-    print("  1. Launch Mission Control Studio : python3 cli/haris_cli.py studio --workspace .")
-    print("  2. Run 60-Second v5.0 Proof Demo : python3 examples/live_v4_proof_demo.py")
-    print("  3. Run HarisBench v2 (300 cases) : python3 bench/run_bench.py --bench v2")
-    print("  4. Run Parallel Swarm (Dry-Run)  : python3 cli/haris_cli.py swarm \"راجع وحلل المشروع\" \"دور على الملفات المكررة\" --dry-run")
+    print("  1. Guardian demo (10 seconds)    : python examples/guardian_demo.py")
+    print("  2. Health check                  : python cli/haris_cli.py doctor")
+    print("  3. Run HarisBench v2 (300 cases) : python bench/run_bench.py --bench v2")
+    print("  4. Windows: double-click START-HARIS.bat")
     return 0
 
 

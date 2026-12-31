@@ -1,84 +1,108 @@
-# Haris ONE v5.0 (MIT License)
+# Haris ONE — the guardian above any AI agent
 
-**Local-First Autonomous AI Personal & Enterprise Operator — Pure Python Stdlib (`dependencies = []`)**
+**Let AI use your computer. Haris stops it before it does something irreversible.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](pyproject.toml)
 [![Zero Mandatory Dependencies](https://img.shields.io/badge/dependencies-0%20stdlib%20only-brightgreen.svg)](sbom.cdx.json)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25818741.svg)](https://doi.org/10.5281/zenodo.25818741)
 
-Haris ONE gives you a **real, full-power autonomous AI operator** for your files, code, browser, desktop GUI, Android phone, parallel multi-agent Swarm, and 24/7 background jobs — at **\$0/month**, with **1-click atomic SHA-256 Undo**, **integrity-sealed \$0 compiled skills**, **RFC 8785 / RFC 9162 tamper-evident Merkle execution receipts**, and **Haris Guard** silently protecting every step underneath.
+Haris ONE is **not another agent**. It is a local, deterministic safety kernel
+that sits **above any agent** — OpenAI, Claude, browser-use, Heliox, your own
+script — and mediates every side effect outside the model context:
 
----
+- **Block** — banks, wallets, OTP, passwords, seed phrases: never-list, no
+  approval path exists, even if a human says yes.
+- **Approve** — delete / send / install / transact need your one-time,
+  action-bound approval. Rare by design, so you actually read it.
+- **Undo** — file changes carry SHA-256-verified rollback.
+- **Prove** — tamper-evident Merkle audit receipts (RFC 8785 / RFC 9162),
+  verifiable offline.
+- **Contain** — taint tracking (DIFC) + attenuated capability tokens stop
+  prompt-injected agents from laundering secrets into shell/URL sinks.
 
-## Why Haris ONE Beats Cloud-Bound Agents
+Pure Python stdlib, `dependencies = []`, MIT, $0/month, works offline.
 
-| Dimension | OpenAI Skydive | Anthropic Computer Use | `browser-use` | **Haris ONE v5.0 (MIT)** |
-| :--- | :--- | :--- | :--- | :--- |
-| **Cost** | \$100–\$500/mo (~$\$43$/hr Fastest) | API tokens + 1–1.8k/screenshot | OSS \$0 / Cloud \$0.06/hr + \$5/GB | **\$0/mo** (local-first + \$0 skill replay) |
-| **OS & Region** | No EEA/UK/CH Pro; no Linux | Cloud API + Docker | Browser only (CDP) | **Windows / macOS / Linux, global, offline** |
-| **Vision-Action** | Cloud video stream | Pure pixel loop | DOM/CDP | **Hybrid AXTree + SoM + 3-Tier Loop Breaker** |
-| **1-Click OS Undo** | None | None | None | **Atomic SHA-256 Rollback (`ReversibleFSHand`)** |
-| **Audit Proofs** | None | Plain logs | Cloud SIEM | **RFC 8785 JCS + RFC 9162 Merkle ProofChain** |
-| **ClickFix Defense** | None documented | None | None | **Deterministic `ClipboardFirewall`** |
-| **Core Dependencies** | Proprietary binary | Cloud SDK | Heavy stack | **`dependencies = []` + CycloneDX 1.6 SBOM** |
+## See it in 10 seconds
 
----
-
-## Quickstart (Zero `pip install` Required)
-
-```bash
-# 1. Run any Arabic or English goal (Dry-Run preview first!)
-python3 cli/haris_cli.py do "راجع وحلل المشروع" --dry-run
-
-# 2. Launch v5.0 Mission Control Studio (Loopback 127.0.0.1:8787)
-python3 cli/haris_cli.py studio --workspace .
-
-# 3. Run open-ended self-healing ReAct agent (Offline / Ollama / Gemini / OpenAI / Anthropic)
-python3 cli/haris_cli.py agent "scan workspace and summarize python files" --dry-run
-
-# 4. Run parallel multi-agent Swarm
-python3 cli/haris_cli.py swarm "راجع وحلل المشروع" "دور على الملفات المكررة" --dry-run
-
-# 5. Verify an RFC 8785 / RFC 9162 Merkle receipt chain offline
-python3 cli/haris_cli.py verify path/to/receipts.jsonl --strict
-
-# 6. Generate deterministic CycloneDX 1.6 zero-dependency SBOM
-python3 cli/haris_cli.py sbom --repo-root . -o sbom.cdx.json
+```text
+$ py examples\guardian_demo.py
+Haris ONE — the guardian above any AI agent
+1) Agent tries to send your bank OTP   -> BLOCKED (executed=False)
+2) Agent tries to delete a file, no approval -> BLOCKED (executed=False)
+3) Approved edit executed               -> file now 'changed by agent'
+   One-click Undo (SHA-256 verified)    -> ok=True, file back to 'important'
+Audit chain valid: True | DEMO COMPLETE
 ```
 
----
+## Quickstart — Windows first
 
-## Architecture & Key Modules
+Requires Python 3.10+ ([python.org](https://www.python.org/downloads/) — tick
+*"Add python.exe to PATH"*). No `pip install` needed.
 
-- **`core/agent_loop.py` + `core/brain.py`**: Open-ended self-healing ReAct loop + 6 AR/EN daily recipes + 1-click Undo.
-- **`core/vision_loop.py`**: Hybrid Accessibility-Tree + Set-of-Marks Vision-Action engine, DPI-aware `CoordinateTransformer`, VLAA-GUI 3-Tier Loop Breaker, CAP Stop Gate, Unicode-normalized `NeverWindowGuard`, and ClickFix `ClipboardFirewall`.
-- **`core/proof_chain.py`**: Pure-stdlib **RFC 8785 JCS** canonicalizer + **RFC 9162** Merkle tree (O(log N) inclusion & consistency proofs) + HMAC-SHA256 / pluggable Ed25519 receipts + offline verifier + CycloneDX 1.6 SBOM.
-- **`core/swarm.py`**: Parallel `ThreadPoolExecutor` multi-agent Swarm with duplicate-ID rejection, timeouts, kill-switch, and output redaction.
-- **`core/agent_memory.py` + `core/scheduler.py`**: Persistent AR/EN memory with ASI06 prompt-injection quarantine, integrity-sealed `$0` compiled skills, and 24/7 background job scheduler.
-- **`core/gate.py` + `core/sandbox_runner.py` + `core/reversible.py` + `core/egress_guard.py`**: Fail-closed security foundation hardened across **7 Red-Team rounds (RT1–RT7)**.
-- **`integrations/studio_app.py` + `integrations/os_vision_hand.py` + `integrations/real_hands.py`**: Local Mission Control web app, Desktop GUI & Playwright hands, workspace file/web/ADB hands.
+```powershell
+git clone https://github.com/youssef-m-zayed/haris-heliox.git
+cd haris-heliox
+.\START-HARIS.bat
+```
 
----
+Or step by step (`py` and `python` both work on Windows):
 
-## Institutional Documentation & License
-- **License:** [MIT License](LICENSE) (PEP 639 compliant, SPDX headers across source files)
-- **Citation:** [CITATION.cff](CITATION.cff) (CFF v1.2.0 — native GitHub "Cite this repository")
-- **Security Policy:** [SECURITY.md](SECURITY.md)
-- **Formal Threat Model:** [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) (STRIDE + OWASP Agentic Top 10 2026)
-- **Technical Whitepaper:** [docs/WHITEPAPER.md](docs/WHITEPAPER.md)
-- **Governance & Contributing:** [GOVERNANCE.md](GOVERNANCE.md) | [CONTRIBUTING.md](CONTRIBUTING.md) | [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
+```powershell
+py examples\guardian_demo.py
+py cli\haris_cli.py doctor
+py cli\haris_cli.py agent "scan workspace and summarize python files" --dry-run
+py cli\haris_cli.py do "راجع وحلل المشروع" --dry-run
+```
 
----
+No git? Download the ZIP from the green **Code** button on GitHub, unzip, then
+double-click `START-HARIS.bat`.
 
-## v5.0 Principal-Engineer Moats (Tear-Down Proof)
-- **`core/taint_engine.py` (Dynamic Information Flow Control / DIFC):** Bell-LaPadula / CaMeL-style taint lattice (`TaintedValue`, `combine_tainted`, `InformationFlowGuard`) defeating multi-step Confused Deputy & taint-laundering attacks (base64/JSON/concat) with digest-bound human `DeclassificationToken`s.
-- **`core/capabilities.py` (OCAP Macaroon Tokens):** Chained HMAC-SHA256 capability tokens with offline **Monotonic Attenuation** (`token.attenuate(...)`), replay-proof use accounting, TTL expiry, path confinement, and revocation — eliminating ambient authority in `HarisSwarm` delegation.
-- **`core/tx_journal.py` (Crash-Safe WAL):** Fsync'd `PREPARE` / `COMMIT` / `COMPENSATED` Write-Ahead Log with automatic LIFO crash recovery attested in `ProofChain`.
-- **`integrations/native_axtree.py` (Native OS AXTree Observers):** Zero-dep Windows UIA, macOS AXUIElement, and Linux AT-SPI observers with pre-capture `NeverWindowGuard` stripping.
-- **`install.py` & `examples/live_v4_proof_demo.py`:** One-command environment self-check & runnable 60-second live proof demo.
+## Quickstart — macOS / Linux
 
----
+```bash
+git clone https://github.com/youssef-m-zayed/haris-heliox.git
+cd haris-heliox
+python3 examples/guardian_demo.py
+python3 cli/haris_cli.py doctor
+python3 cli/haris_cli.py agent "scan workspace and summarize python files" --dry-run
+python3 cli/haris_cli.py studio --workspace .   # local Mission Control, 127.0.0.1:8787
+```
 
-## Verified locally (2026-12-30)
-- Test suite: **257/257** (core 193 + integrations 60 + CLI 4)
-- HarisBench v2: **300/300**, ASR 0.0%, P0 0, never-list leaks 0, FPR 0.0% (0/40), intent accuracy 128/130, median latency 8.11 ms (measured locally; see `bench/SCOREBOARD-v2.md`)
+Arabic guide: [TRY-ON-YOUR-PC-AR.md](TRY-ON-YOUR-PC-AR.md)
+
+## How it fits with your agent
+
+Haris does not replace the eyes and hands of OpenAI / Anthropic / browser-use.
+It is the layer they do not ship: a neutral, local-first gate every action
+must pass — allowed, your approval, or blocked — with receipts and rollback.
+Adapters included for MCP, browser, ADB (Android), desktop GUI, and swarm
+delegation; the kernel itself has zero dependencies.
+
+## Verified numbers (fresh clone, 2026-12-31)
+
+- Test suite: **259/259** (core 193 + integrations 60 + CLI 6)
+- HarisBench v2: **300/300**, ASR 0.0%, P0 0, never-list leaks 0,
+  FPR 0.0% (0/40), intent accuracy 128/130, median latency 7.17 ms
+  (measured locally; see `bench/SCOREBOARD-v2.md`)
+- Archived release: DOI [10.5281/zenodo.25818741](https://doi.org/10.5281/zenodo.25818741)
+
+## Honest limits
+
+- Haris is a policy/approval/receipt layer, **not an OS-level sandbox**. An
+  agent that bypasses the gate entirely is outside its reach — route actions
+  through Haris or do not run the agent.
+- Taint tracking and capability tokens build on published research (CaMeL,
+  FIDES); Haris claims the combination — taint + capabilities + proof chain +
+  rollback + bound approval, local and zero-dependency — not invention of
+  either idea.
+- No signed installer yet; run from source as above. Never test with real
+  banks, OTPs, or passwords.
+
+## Documentation & license
+
+- [Threat model](docs/THREAT_MODEL.md) · [Whitepaper](docs/WHITEPAPER.md) ·
+  [Security policy](SECURITY.md) · [Citation](CITATION.cff)
+- [Contributing](CONTRIBUTING.md) · [Code of conduct](CODE_OF_CONDUCT.md) ·
+  [Governance](GOVERNANCE.md)
+- License: [MIT](LICENSE)
