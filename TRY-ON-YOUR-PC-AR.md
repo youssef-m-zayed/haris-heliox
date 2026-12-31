@@ -1,11 +1,15 @@
-# جرّب Haris ONE v5.0.0 على جهازك — الحارس فوق أي وكيل
+# جرّب Haris ONE + Heliox v7.0.0 كامل على جهازك — الـAI والحماية مع بعض
 
 Haris مش وكيل منافس؛ هو الحارس اللي يقف فوق أي وكيل ذكاء اصطناعي ويمنعه قبل ما يعمل حاجة لا رجعة فيها. التجربة محلية 100%، صفر تبعيات، من غير بنوك ولا OTP ولا كلمات سر حقيقية.
 
-## Windows — أسرع طريق (أقل من 3 دقائق)
-1. ثبّت Python 3.10+ من python.org وعلّم على «Add python.exe to PATH».
-2. نزّل المشروع: `git clone https://github.com/youssef-m-zayed/haris-heliox.git` أو زر **Code ← Download ZIP** من GitHub وفك الضغط.
-3. دوس دبل كليك على `START-HARIS.bat` — هيشغّل ديمو الحارس وفحص الصحة.
+## Windows — البرنامج كامل: AI + حماية + Studio مع بعض
+1. ثبّت Python 3.10+ من python.org وعلّم على «Add python.exe to PATH»، وثبّت Ollama من ollama.com.
+2. نزّل المشروع كامل: `git clone https://github.com/youssef-m-zayed/haris-heliox.git` أو زر **Code ← Download ZIP** وفك الضغط.
+3. نزّل الموديل مرة واحدة: `ollama pull qwen3:8b`
+4. دوس دبل كليك على `START-HARIS-FULL.bat` — هيقوم الحارس، يعمل فحص صحة، يفتح Studio وHeliox في المتصفح، ويديك سطر `Haris>` تكتب فيه هدفك بالعربي أو الإنجليزي وينفذه تحت الحماية.
+5. مفيش Ollama؟ حط `GEMINI_API_KEY` أو `OPENAI_API_KEY` واستخدم `--backend gemini` أو `openai`. من غير أي مفتاح، المخطط المحلي offline بيشتغل على الوصفات الجاهزة.
+
+للديمو بس: دبل كليك على `START-HARIS.bat`.
 
 أو يدويًا في PowerShell جوه مجلد المشروع (`py` أو `python` الاتنين شغالين):
 ```powershell

@@ -40,10 +40,10 @@ def main(argv: list[str] | None = None) -> int:
     auth = CapabilityAuthority()
     tok = auth.mint(holder="installer", allowed_tools=["doctor"], max_uses=1)
     assert auth.verify_and_consume(tok, tool_name="doctor").allowed
-    sbom = generate_cyclonedx_sbom(version="5.0.0", repo_root=ROOT)
+    sbom = generate_cyclonedx_sbom(version="7.0.0", repo_root=ROOT)
     assert sbom["components"] == []
 
-    print("Haris ONE v5.0.0 (MIT) — Environment & Security Self-Check PASSED!")
+    print("Haris ONE v7.0.0 (MIT) — Environment & Security Self-Check PASSED!")
     print(f"  Python: {sys.version.split()[0]} | Mandatory external deps: 0 (pure stdlib)")
 
     if args.install_cli:

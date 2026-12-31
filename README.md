@@ -27,6 +27,24 @@
 
 ## 30-Second Quickstarts
 
+### 0. Run the FULL agent — AI brain + guardian + Studio together (Windows)
+
+One download, everything included. With [Ollama](https://ollama.com/download) installed:
+
+```powershell
+git clone https://github.com/youssef-m-zayed/haris-heliox.git
+cd haris-heliox
+ollama pull qwen3:8b
+.\START-HARIS-FULL.bat
+```
+
+That starts the guardian daemon, runs the health check, launches Studio with the
+Ollama brain, opens the Heliox console at `http://127.0.0.1:8787/heliox`, and gives
+you a `Haris>` prompt — type a goal in Arabic or English and it executes under the
+guardian (block / approve / SHA-256 undo / proof receipts). No Ollama? Set
+`GEMINI_API_KEY` or `OPENAI_API_KEY` instead and use `--backend gemini` / `openai`;
+with neither, the offline planner still runs the built-in recipes.
+
 ### 1. Scan Your Repo & IDE MCP Configs (Zero Install / CI Ready)
 
 ```bash

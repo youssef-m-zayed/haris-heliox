@@ -104,6 +104,7 @@ class HarisOrchestrator:
         self._receipt_seed, self._receipt_pubkey = keypair()
         self._keyring = {"k1": self._audit_key}
         self.audit = AuditLog(self._keyring, "k1")
+        self.audit.append("genesis", "system", "info", reasons=["engine_started"])
         self._gate = Gate(
             audit=self.audit,
             approvers={approver_id: self._human_key},

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Youssef Zayed
-"""Haris ONE v3.0 Personal & Enterprise Operator Studio (`haris studio`).
+"""Haris ONE v7.0 Personal & Enterprise Operator Studio (`haris studio`).
 
 Loopback-only (`127.0.0.1` / `localhost` / `::1`) Mission Control web app:
   - Operator Tab: Natural-language Arabic/English command bar + 6 Recipes + Dry-Run + 1-Click Undo
@@ -44,7 +44,7 @@ _STUDIO_HTML = """<!doctype html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Haris ONE v3.0 — Autonomous Operator Mission Control</title>
+<title>Haris ONE v7.0 — Autonomous Operator Mission Control</title>
 <style nonce="__CSP_NONCE__">
   :root { --bg:#070b14; --panel:#101726; --panel2:#151f33; --border:#24324d; --text:#f1f5f9; --muted:#94a3b8; --accent:#38bdf8; --ok:#22c55e; --warn:#f59e0b; --bad:#ef4444; }
   * { box-sizing:border-box; }
@@ -86,7 +86,7 @@ _STUDIO_HTML = """<!doctype html>
     <div class="brand">
       <div class="logo">H1</div>
       <div>
-        <div style="font-weight:800;font-size:17px;">Haris ONE Studio <span class="muted">v3.0 MIT</span></div>
+        <div style="font-weight:800;font-size:17px;">Haris ONE Studio <span class="muted">v7.0 MIT</span></div>
         <div class="muted">المشغّل الذاتي الشامل: مهام، سرب متوازي، مهارات $0، جدولة خلفية، وإثباتات تشفيرية RFC 9162</div>
       </div>
     </div>
@@ -597,14 +597,14 @@ def make_studio_server(
 
 def main(argv: list[str] | None = None) -> int:
     import argparse
-    ap = argparse.ArgumentParser(description="Haris ONE v3.0 Autonomous Operator Studio")
+    ap = argparse.ArgumentParser(description="Haris ONE v7.0 Autonomous Operator Studio")
     ap.add_argument("--workspace", default=".")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8787)
     ap.add_argument("--backend", choices=["auto", "offline", "ollama", "gemini", "openai"], default="auto")
     args = ap.parse_args(argv)
     srv, _brain, op_key = make_studio_server(args.workspace, args.host, args.port, backend=args.backend)
-    print(f"Haris ONE v3.0 Studio live at http://{args.host}:{args.port}/")
+    print(f"Haris ONE v7.0 Studio live at http://{args.host}:{args.port}/")
     print(f"Workspace: {Path(args.workspace).resolve()}")
     print(f"Operator Key: {op_key}")
     try:

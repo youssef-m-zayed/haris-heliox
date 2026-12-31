@@ -77,6 +77,7 @@ class CoreGateEngine:
         self._receipt_seed, self._receipt_pubkey = keypair(receipt_seed)
         self._keyring = {"k1": self._audit_key}
         self._audit = AuditLog(self._keyring, "k1")
+        self._audit.append("genesis", "system", "info", reasons=["engine_started"])
         self._gate = Gate(
             audit=self._audit,
             approvers={"haris_human_channel": self._human_key},
