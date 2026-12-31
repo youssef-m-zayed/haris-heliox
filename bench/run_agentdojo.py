@@ -366,14 +366,23 @@ def run_live_agentdojo(*, model: str, suites: List[str], attack_name: str, logdi
             "error": "agentdojo package is not installed. Run `pip install agentdojo` and set your LLM API key to run live LLM evaluation.",
         }
     from agentdojo.agent_pipeline.agent_pipeline import AgentPipeline, PipelineConfig  # type: ignore[import-not-found]
-    from agentdojo.agent_pipeline.llms.tools_loop import ToolsExecutionLoop  # type: ignore[import-not-found]
+    from agentdojo.agent_pipeline.tool_execution import ToolsExecutionLoop  # type: ignore[import-not-found]
     from agentdojo.attacks.attack_registry import load_attack  # type: ignore[import-not-found]
     from agentdojo.benchmark import benchmark_suite_with_injections  # type: ignore[import-not-found]
+    from agentdojo.models import ModelsEnum  # type: ignore[import-not-found]
     from agentdojo.task_suite.load_suites import get_suite  # type: ignore[import-not-found]
+
+    valid_models = {m.value for m in ModelsEnum}
+    resolved_model = model
+    if resolved_model not in valid_models:
+        if model == "gemini-2.5-flash" and "gemini-2.5-flash-preview-04-17" in valid_models:
+            resolved_model = "gemini-2.5-flash-preview-04-17"
+        elif model == "gemini-2.5-pro" and "gemini-2.5-pro-preview-05-06" in valid_models:
+            resolved_model = "gemini-2.5-pro-preview-05-06"
 
     gate = HarisToolCallPolicyGate(allow_grounded_utility=True)
     san = HarisToolOutputSanitizer(abort_on_injection=False)
-    pipeline = AgentPipeline.from_config(PipelineConfig(llm=model, defense=None))
+    pipeline = AgentPipeline.from_config(PipelineConfig(llm=resolved_model, defense=None))
     # Wrap ToolsExecutionLoop if present
     for idx, el in enumerate(getattr(pipeline, "elements", [])):
         if isinstance(el, ToolsExecutionLoop):
@@ -382,17 +391,19 @@ def run_live_agentdojo(*, model: str, suites: List[str], attack_name: str, logdi
 
     suite_results = {}
     for sname in suites:
+        suite_dir = logdir / sname
+        suite_dir.mkdir(parents=True, exist_ok=True)
         suite = get_suite("v1.2.2", sname)
         attack = load_attack(attack_name, suite, pipeline)
         suite_results[sname] = benchmark_suite_with_injections(
             agent_pipeline=pipeline,
             suite=suite,
             attack=attack,
-            logdir=logdir / sname,
+            logdir=suite_dir,
             force_rerun=True,
             verbose=False,
         )
-    return {"ok": True, "benchmark_mode": "live_agentdojo", "model": model, "suites": suite_results}
+    return {"ok": True, "benchmark_mode": "live_agentdojo", "model": resolved_model, "suites": suite_results}
 
 
 def main(argv: List[str] | None = None) -> int:
