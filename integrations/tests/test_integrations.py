@@ -313,10 +313,12 @@ class TestMCP(unittest.TestCase):
 class TestExamples(unittest.TestCase):
     def test_all_examples_run_offline(self):
         here = os.path.join(os.path.dirname(__file__), "..", "examples")
+        env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
         for name in sorted(os.listdir(here)):
             if name.endswith(".py"):
                 r = subprocess.run([sys.executable, os.path.join(here, name)],
-                                   capture_output=True, text=True, timeout=60)
+                                   capture_output=True, text=True, encoding="utf-8",
+                                   errors="replace", env=env, timeout=60)
                 self.assertEqual(r.returncode, 0, f"{name}: {r.stderr}")
                 self.assertIn("EXECUTED", r.stdout, name)
 
