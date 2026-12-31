@@ -173,9 +173,8 @@ class HarisLlmGateway:
 
         if ep.provider == "gemini":
             url = ep.url
-            if api_key and "key=" not in url:
-                sep = "&" if "?" in url else "?"
-                url = f"{url}{sep}key={urllib.parse.quote(api_key)}"
+            if api_key:
+                headers["x-goog-api-key"] = api_key
             payload = {
                 "system_instruction": {"parts": [{"text": system_prompt}]},
                 "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],

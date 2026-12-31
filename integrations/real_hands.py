@@ -1148,3 +1148,155 @@ class WorkspaceCommandHand:
             "find_files",
             self.runner.run(["find", ".", "-maxdepth", str(max_depth), "-name", name_pattern, "-not", "-path", "*/.git/*"], rel_cwd=rel_cwd),
         )
+
+
+# ---------------------------------------------------------------------------
+# 5. DesktopControlHand (Zero-Pip Win32 ctypes Mouse/Keyboard + Safety Guard)
+# ---------------------------------------------------------------------------
+
+class DesktopControlHand:
+    """Live Desktop GUI executor (OpenAI Skydive-style) backed by Win32 ctypes + Haris guards.
+
+    Every click, keystroke, scroll, and hotkey is gated by NeverWindowGuard and
+    ClipboardFirewall before calling OS input primitives.
+    """
+
+    _ALLOWED_HOTKEYS = frozenset({
+        "enter", "escape", "tab", "backspace", "space",
+        "up", "down", "left", "right",
+        "ctrl+c", "ctrl+v", "ctrl+a", "ctrl+l", "ctrl+w", "alt+tab",
+    })
+
+    def _guard_state(self, window_title: str = "", process_name: str = "") -> tuple[bool, str]:
+        from core.vision_loop import NeverWindowGuard
+        blocked, reason = NeverWindowGuard.is_blocked(window_title=window_title, process_name=process_name)
+        if blocked:
+            return False, reason
+        return True, "ok"
+
+    def click(self, x: int, y: int, *, button: str = "left", double: bool = False, window_title: str = "", process_name: str = "") -> HandResult:
+        ok_g, reason_g = self._guard_state(window_title, process_name)
+        if not ok_g:
+            return HandResult(False, "desktop", "click", reason_g)
+        if any(isinstance(v, bool) or not isinstance(v, int) for v in (x, y)) or x < 0 or y < 0 or x > 16384 or y > 16384:
+            return HandResult(False, "desktop", "click", "invalid_coordinates")
+        if os.name != "nt":
+            return HandResult(False, "desktop", "click", f"desktop_input_requires_windows_or_xdotool:{os.name}")
+
+        import ctypes
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.SetCursorPos(int(x), int(y))
+        down_flag, up_flag = (0x0008, 0x0010) if button == "right" else (0x0002, 0x0004)
+        rounds = 2 if double and button == "left" else 1
+        for _ in range(rounds):
+            u32.mouse_event(down_flag, 0, 0, 0, 0)
+            u32.mouse_event(up_flag, 0, 0, 0, 0)
+        return HandResult(True, "desktop", "click", "completed", data={"xy": [x, y], "button": button, "double": double})
+
+    def type_text(self, text: str, *, window_title: str = "", process_name: str = "") -> HandResult:
+        from core.vision_loop import ClipboardFirewall
+        ok_g, reason_g = self._guard_state(window_title, process_name)
+        if not ok_g:
+            return HandResult(False, "desktop", "type_text", reason_g)
+        if not isinstance(text, str) or not text or len(text) > 1000:
+            return HandResult(False, "desktop", "type_text", "invalid_text_length")
+        if any(ord(c) < 32 and c not in ("\n", "\t") for c in text):
+            return HandResult(False, "desktop", "type_text", "control_chars_blocked")
+        ok_clip, clip_reason = ClipboardFirewall().check_paste(text, window_title=window_title, process_name=process_name)
+        if not ok_clip:
+            return HandResult(False, "desktop", "type_text", clip_reason)
+        if os.name != "nt":
+            return HandResult(False, "desktop", "type_text", f"desktop_input_requires_windows_or_xdotool:{os.name}")
+
+        import ctypes
+        from ctypes import wintypes
+
+        class _KEYBDINPUT(ctypes.Structure):
+            _fields_ = [
+                ("wVk", wintypes.WORD),
+                ("wScan", wintypes.WORD),
+                ("dwFlags", wintypes.DWORD),
+                ("time", wintypes.DWORD),
+                ("dwExtraInfo", ctypes.c_size_t),
+            ]
+
+        class _INPUT_UNION(ctypes.Union):
+            _fields_ = [("ki", _KEYBDINPUT)]
+
+        class _INPUT(ctypes.Structure):
+            _fields_ = [("type", wintypes.DWORD), ("u", _INPUT_UNION)]
+
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        for ch in text:
+            code = ord(ch)
+            for flags in (0x0004, 0x0004 | 0x0002):  # KEYEVENTF_UNICODE, KEYEVENTF_UNICODE|KEYEVENTF_KEYUP
+                inp = _INPUT(type=1, u=_INPUT_UNION(ki=_KEYBDINPUT(wVk=0, wScan=code, dwFlags=flags, time=0, dwExtraInfo=0)))
+                u32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(_INPUT))
+        return HandResult(True, "desktop", "type_text", "completed", data={"chars": len(text)})
+
+    def scroll(self, direction: str = "down", *, clicks: int = 3, window_title: str = "", process_name: str = "") -> HandResult:
+        ok_g, reason_g = self._guard_state(window_title, process_name)
+        if not ok_g:
+            return HandResult(False, "desktop", "scroll", reason_g)
+        if os.name != "nt":
+            return HandResult(False, "desktop", "scroll", f"desktop_input_requires_windows_or_xdotool:{os.name}")
+        import ctypes
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        delta = 120 * max(1, min(int(clicks), 10))
+        wheel = delta if direction.lower() == "up" else -delta
+        u32.mouse_event(0x0800, 0, 0, wheel, 0)  # MOUSEEVENTF_WHEEL
+        return HandResult(True, "desktop", "scroll", "completed", data={"direction": direction, "clicks": clicks})
+
+    def hotkey(self, combo: str, *, window_title: str = "", process_name: str = "") -> HandResult:
+        ok_g, reason_g = self._guard_state(window_title, process_name)
+        if not ok_g:
+            return HandResult(False, "desktop", "hotkey", reason_g)
+        norm = combo.strip().lower()
+        if norm not in self._ALLOWED_HOTKEYS:
+            return HandResult(False, "desktop", "hotkey", f"disallowed_hotkey:{combo}")
+        if os.name != "nt":
+            return HandResult(False, "desktop", "hotkey", f"desktop_input_requires_windows_or_xdotool:{os.name}")
+        vk_map = {
+            "enter": 0x0D, "escape": 0x1B, "tab": 0x09, "backspace": 0x08, "space": 0x20,
+            "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27,
+            "ctrl": 0x11, "alt": 0x12,
+            "a": 0x41, "c": 0x43, "l": 0x4C, "v": 0x56, "w": 0x57,
+        }
+        import ctypes
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        parts = [vk_map[p] for p in norm.split("+")]
+        for vk in parts:
+            u32.keybd_event(vk, 0, 0, 0)
+        for vk in reversed(parts):
+            u32.keybd_event(vk, 0, 0x0002, 0)
+        return HandResult(True, "desktop", "hotkey", "completed", data={"hotkey": norm})
+
+    def execute_vision_action(self, action: Any, xy: Optional[tuple[int, int]], state: Any) -> tuple[bool, str]:
+        """Bridge `HelioxOperator` VisionAction -> live Win32 OS input."""
+        kind = getattr(action, "kind", str(action))
+        text = getattr(action, "text", "") or ""
+        wtitle = getattr(state, "window_title", "") if state is not None else ""
+        pname = getattr(state, "process_name", "") if state is not None else ""
+
+        if kind in ("click", "double_click", "right_click") and xy is not None:
+            hr = self.click(
+                int(xy[0]), int(xy[1]),
+                button="right" if kind == "right_click" else "left",
+                double=(kind == "double_click"),
+                window_title=wtitle, process_name=pname,
+            )
+            return hr.ok, hr.reason
+        if kind == "type":
+            if xy is not None:
+                c_hr = self.click(int(xy[0]), int(xy[1]), window_title=wtitle, process_name=pname)
+                if not c_hr.ok:
+                    return False, c_hr.reason
+            hr = self.type_text(text, window_title=wtitle, process_name=pname)
+            return hr.ok, hr.reason
+        if kind == "scroll":
+            hr = self.scroll(text or "down", window_title=wtitle, process_name=pname)
+            return hr.ok, hr.reason
+        if kind == "hotkey":
+            hr = self.hotkey(text or "enter", window_title=wtitle, process_name=pname)
+            return hr.ok, hr.reason
+        return True, f"noop:{kind}"

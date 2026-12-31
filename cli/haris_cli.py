@@ -904,7 +904,7 @@ def cmd_heliox(args: argparse.Namespace) -> int:
     from core.heliox_operator import HelioxOperator
     from core.vision_loop import ScreenState, UIElement
     from integrations.native_axtree import NativeAXTreeObserver
-    from integrations.real_hands import PhoneControlHand
+    from integrations.real_hands import DesktopControlHand, PhoneControlHand
 
     if args.list_mcp_tools:
         print(json.dumps({"tools": HelioxOperator.as_mcp_tools()}, ensure_ascii=False, indent=2))
@@ -922,20 +922,38 @@ def cmd_heliox(args: argparse.Namespace) -> int:
     def _mock_decider(goal: str, context_map: str, history: list[dict]) -> dict:
         return {"surface": "done", "kind": "done", "summary": f"Heliox ({args.target}, dry_run={args.dry_run}) inspected surface for goal: {goal}"}
 
-    if args.provider == "mock" or args.dry_run:
+    desktop_hand = DesktopControlHand()
+    provider = args.provider
+    if provider == "auto":
+        if os.environ.get("GEMINI_API_KEY"):
+            provider = "gemini"
+        elif os.environ.get("OPENAI_API_KEY"):
+            provider = "openai"
+        elif os.environ.get("ANTHROPIC_API_KEY"):
+            provider = "anthropic"
+        else:
+            provider = "ollama" if not args.dry_run else "mock"
+
+    if provider == "mock":
         decider = _mock_decider
         desktop_obs = _mock_observer
     else:
-        decider = HelioxLLMDecider(provider=args.provider, model=args.model)
+        decider = HelioxLLMDecider(provider=provider, model=args.model)
         ax = NativeAXTreeObserver()
         desktop_obs = ax.observe
+
+    def _live_or_dry_desktop_exec(kind: str, xy, text: str, st: ScreenState):
+        if args.dry_run:
+            return True, "dry_run_ok"
+        from core.vision_loop import VisionAction
+        return desktop_hand.execute_vision_action(VisionAction(kind=kind, text=text), xy, st)
 
     if args.target == "hybrid":
         orch = HybridCrossDeviceOrchestrator(
             workspace_root=args.workspace,
             decider=decider,
             desktop_observer=desktop_obs,
-            desktop_executor=lambda kind, xy, text, st: (True, "dry_run_ok" if args.dry_run else "executed"),
+            desktop_executor=_live_or_dry_desktop_exec,
             phone_hand=PhoneControlHand(),
             dry_run=args.dry_run,
         )
@@ -953,7 +971,7 @@ def cmd_heliox(args: argparse.Namespace) -> int:
         op = HelioxOperator(
             target=args.target,
             observer=desktop_obs,
-            executor=lambda a, xy, st: (True, "dry_run_ok"),
+            executor=(lambda a, xy, st: (True, "dry_run_ok")) if args.dry_run else desktop_hand.execute_vision_action,
             decider=decider,
             dry_run=args.dry_run,
         )
@@ -1273,7 +1291,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_hx.add_argument("--target", choices=["desktop", "phone", "hybrid"], default="desktop")
     p_hx.add_argument("--dry-run", action="store_true", help="Observe & plan without executing OS/ADB clicks")
     p_hx.add_argument("--list-mcp-tools", action="store_true", help="Print Heliox MCP tool definitions as JSON")
-    p_hx.add_argument("--provider", choices=["mock", "ollama", "gemini", "openai", "anthropic"], default="mock", help="LLM backend for live closed-loop decisions")
+    p_hx.add_argument("--provider", choices=["auto", "mock", "ollama", "gemini", "openai", "anthropic"], default="mock", help="LLM backend for live closed-loop decisions")
     p_hx.add_argument("--model", default=None, help="Optional model override for the selected provider")
     p_hx.add_argument("--workspace", default=".", help="Workspace directory for hybrid cross-device runs")
     p_hx.set_defaults(func=cmd_heliox)

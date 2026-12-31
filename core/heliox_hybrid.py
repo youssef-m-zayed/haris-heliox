@@ -51,8 +51,8 @@ _PROVIDER_DEFAULT_EP: Dict[str, ProviderEndpoint] = {
     "anthropic": DEFAULT_TIER_ENDPOINTS["frontier"],
     "gemini": ProviderEndpoint(
         "gemini",
-        "gemini-2.5-flash",
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+        "gemini-flash-latest",
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent",
         "GEMINI_API_KEY",
     ),
 }
@@ -106,7 +106,10 @@ class HelioxLLMDecider:
                 chosen_url = base_ep.url
                 if provider == "gemini" and model:
                     chosen_url = f"https://generativelanguage.googleapis.com/v1beta/models/{chosen_model}:generateContent"
-                endpoints["fast"] = ProviderEndpoint(base_ep.provider, chosen_model, chosen_url, base_ep.api_key_env)
+                selected_ep = ProviderEndpoint(base_ep.provider, chosen_model, chosen_url, base_ep.api_key_env)
+                endpoints["fast"] = selected_ep
+                endpoints["balanced"] = selected_ep
+                endpoints["frontier"] = selected_ep
             self.gateway = HarisLlmGateway(endpoints=endpoints)
         self.total_calls = 0
         self.last_provider_used: Optional[str] = None

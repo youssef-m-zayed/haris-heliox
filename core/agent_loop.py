@@ -228,7 +228,7 @@ class LLMDriver:
 
         if self.provider == "gemini":
             key = self.api_key or os.environ.get("GEMINI_API_KEY", "")
-            mdl = self.model or os.environ.get("HARIS_GEMINI_MODEL", "gemini-2.5-flash")
+            mdl = self.model or os.environ.get("HARIS_GEMINI_MODEL", "gemini-flash-latest")
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{mdl}:generateContent"
             body = json.dumps({
                 "systemInstruction": {"parts": [{"text": sys_prompt}]},
