@@ -1,0 +1,12 @@
+{
+  "name": "@haris-one/sdk",
+  "version": "6.0.0",
+  "description": "Haris ONE v6.0 TypeScript/Node.js SDK backed by the hardened Rust _haris_core via napi-rs (with pure-TS fallback).",
+  "license": "MIT",
+  "main": "index.ts",
+  "types": "index.ts",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "keywords": ["ai-agents", "mcp", "security", "cedar", "rust", "napi-rs", "haris-one"]
+}

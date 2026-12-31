@@ -1,0 +1,18 @@
+[package]
+name = "haris-napi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Haris ONE v6.0 Node.js / TypeScript native bindings via napi-rs v3.9"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+haris-core = { path = "../haris-core", default-features = false }
+napi = { version = "3.9.0", default-features = false, features = ["napi9"] }
+napi-derive = "3.9.0"
+
+[build-dependencies]
+napi-build = "2.1"

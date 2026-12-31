@@ -436,7 +436,7 @@ def cmd_do(args: argparse.Namespace) -> int:
     res = brain.run(goal, dry_run=args.dry_run)
     d = res.to_dict()
     lines = [
-        f"Haris ONE v5.0.0 | status={d['status']} | backend={d['planner_backend']} | elapsed={d['elapsed_ms']} ms",
+        f"Haris ONE v6.0.0 | status={d['status']} | backend={d['planner_backend']} | elapsed={d['elapsed_ms']} ms",
         *[f"  [{s['verdict'].upper()}] {s['human_summary']} ({s['hand']}:{s['op']})" for s in d["steps"]],
     ]
     if d["artifacts"]:
@@ -626,6 +626,90 @@ def cmd_recover(args: argparse.Namespace) -> int:
     return 0 if corrupted == 0 else 1
 
 
+def cmd_route(args: argparse.Namespace) -> int:
+    from core.model_router import CascadingModelRouter
+
+    router = CascadingModelRouter()
+    prompt_text = " ".join(args.prompt)
+    decision = router.route(
+        prompt_text,
+        system_prompt=args.system or "",
+        risk_level=args.risk,
+        requires_code_exec=args.code_exec,
+    )
+    out = {
+        "tier": decision.tier,
+        "model_id": decision.model_id,
+        "complexity_score": decision.complexity_score,
+        "reasons": decision.reasons,
+        "prefix_cache_key": decision.prefix_cache_key,
+        "routed_cost_usd": decision.routed_cost_usd,
+        "frontier_baseline_usd": decision.frontier_baseline_usd,
+        "savings_pct": decision.savings_pct,
+    }
+    _emit(
+        out,
+        as_json=args.json,
+        text=(
+            f"tier={decision.tier} model={decision.model_id} "
+            f"score={decision.complexity_score} savings={decision.savings_pct}% "
+            f"cache_key={decision.prefix_cache_key}"
+        ),
+    )
+    return 0
+
+
+def cmd_sandbox_check(args: argparse.Namespace) -> int:
+    from core.native_bridge import get_runtime_posture
+    from core.os_isolation import build_firecracker_profile, build_wasi_profile
+
+    posture = get_runtime_posture()
+    out = posture.to_dict()
+    if args.profiles:
+        out["wasi_profile"] = build_wasi_profile("agent_tool.wasm")
+        out["firecracker_profile"] = build_firecracker_profile(
+            kernel_image_path="/var/lib/haris/vmlinux",
+            rootfs_path="/var/lib/haris/rootfs.ext4",
+        )
+    _emit(
+        out,
+        as_json=args.json,
+        text=(
+            f"mode={posture.mode} rust_core={posture.rust_core_loaded} "
+            f"landlock_abi={posture.landlock_abi_version} "
+            f"constant_time_crypto={posture.constant_time_crypto}"
+        ),
+    )
+    return 0
+
+
+def cmd_replay(args: argparse.Namespace) -> int:
+    from core.durable_replay import DurableJournal
+
+    journal = DurableJournal(args.journal)
+    entries = journal.get_run(args.run_id)
+    out = {
+        "run_id": args.run_id,
+        "steps": len(entries),
+        "entries": [
+            {
+                "step_index": e.step_index,
+                "step_name": e.step_name,
+                "status": e.status,
+                "side_effect_class": e.side_effect_class,
+                "duration_ms": e.duration_ms,
+            }
+            for e in entries
+        ],
+    }
+    _emit(
+        out,
+        as_json=args.json,
+        text=f"run_id={args.run_id} recorded_steps={len(entries)}",
+    )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Machine-readable JSON output")
@@ -749,6 +833,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_rv = sub.add_parser("recover", parents=[common], help="Inspect crash-safe WAL journal for uncommitted/corrupted frames")
     p_rv.add_argument("wal", help="Path to Haris WAL JSONL file")
     p_rv.set_defaults(func=cmd_recover)
+
+    p_rt = sub.add_parser("route", parents=[common], help="Route a prompt via CascadingModelRouter and estimate cost savings")
+    p_rt.add_argument("prompt", nargs="+", help="Task prompt to classify and route")
+    p_rt.add_argument("--system", default="")
+    p_rt.add_argument("--risk", choices=["low", "medium", "high", "critical"], default="low")
+    p_rt.add_argument("--code-exec", dest="code_exec", action="store_true")
+    p_rt.set_defaults(func=cmd_route)
+
+    p_sc2 = sub.add_parser("sandbox-check", parents=[common], help="Inspect Rust core posture, Linux Landlock ABI, and isolation profiles")
+    p_sc2.add_argument("--profiles", action="store_true", help="Include WASI and Firecracker profile templates")
+    p_sc2.set_defaults(func=cmd_sandbox_check)
+
+    p_rp = sub.add_parser("replay", parents=[common], help="Inspect a deterministic DurableJournal run for time-travel replay")
+    p_rp.add_argument("journal", help="Path to durable journal JSONL file")
+    p_rp.add_argument("--run-id", dest="run_id", required=True)
+    p_rp.set_defaults(func=cmd_replay)
 
     return p
 

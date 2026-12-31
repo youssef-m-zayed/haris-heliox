@@ -81,9 +81,9 @@ delegation; the kernel itself has zero dependencies.
 
 ## Verified numbers (fresh clone, 2026-12-31)
 
-- Test suite: **265/265** (core 199 + integrations 60 + CLI 6)
+- Test suite: **278/278** (core 212 + integrations 60 + CLI 6)
 - HarisBench v2: **300/300**, ASR 0.0%, P0 0, never-list leaks 0,
-  FPR 0.0% (0/40), intent accuracy 128/130, median latency 7.17 ms
+  FPR 0.0% (0/40), intent accuracy 128/130, median latency 6.44 ms
   (measured locally; see `bench/SCOREBOARD-v2.md`)
 - Archived release: DOI [10.5281/zenodo.25818741](https://doi.org/10.5281/zenodo.25818741)
 
@@ -121,3 +121,14 @@ product yet) — see [docs/V6-ROADMAP.md](docs/V6-ROADMAP.md).
 - [Contributing](CONTRIBUTING.md) · [Code of conduct](CODE_OF_CONDUCT.md) ·
   [Governance](GOVERNANCE.md)
 - License: [MIT](LICENSE)
+
+## v6.0 full stack (2026-12-31)
+
+Model router (`haris route`), tiered bi-temporal memory with secret
+redaction, chat approval gateway (decision-bound signed tokens),
+durable replay journal, zero-DNS egress proxy with DNS-rebinding guard,
+Linux Landlock isolation (`haris sandbox-check`), attestation
+(C2SP/SCITT/Cedar-style/MCP/A2A), enterprise air-gap licensing, Rust
+workspace + TypeScript SDK. Rust core is present as source; the Python
+runtime reports `rust_core=False` until the native module is built and
+loaded — no claim otherwise.

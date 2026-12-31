@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "haris-one"
-version = "5.0.0"
+version = "6.0.0"
 description = "Haris ONE — the guardian above any AI agent: local deterministic safety kernel with never-list blocking, bound approval, SHA-256 rollback, and RFC 8785/9162 audit receipts (pure Python stdlib, zero dependencies)."
 readme = "README.md"
 license = "MIT"
@@ -43,4 +43,4 @@ ed25519 = ["cryptography>=43.0"]
 haris = "cli.haris_cli:main"
 
 [tool.setuptools.packages.find]
-include = ["core*", "integrations*", "cli*", "bench*"]
+include = ["core*", "integrations*", "cli*", "bench*", "enterprise*"]
