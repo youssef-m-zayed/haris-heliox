@@ -616,9 +616,43 @@ def make_studio_server(
 
                 surface = str(body.get("surface") or "auto").lower().strip()
                 dry_run = bool(body.get("dry_run", False))
-                desktop_hints = ("افتح", "اضغط", "دوس", "شاشة", "متصفح", "الماوس", "اكتب على", "click", "open", "screen", "window", "scroll", "desktop", "browser", "type")
+                llm_app = ""
+                if surface == "auto":
+                    # LLM-first: the model understands any phrasing/language.
+                    # Keyword hints below are ONLY an offline fallback.
+                    try:
+                        from core.heliox_hybrid import HelioxLLMDecider as _Router
+                        _prov = "gemini" if os.environ.get("GEMINI_API_KEY") else (
+                            "openai" if os.environ.get("OPENAI_API_KEY") else "ollama")
+                        _cls = _Router(provider=_prov).classify_goal(goal)
+                        if _cls.get("surface"):
+                            surface = _cls["surface"]
+                            llm_app = _cls.get("app") or ""
+                    except Exception:
+                        pass
+                desktop_hints = ("افتح", "يفتح", "افتحي", "شغل", "شغّل", "اضغط", "دوس", "شاشة", "متصفح", "كروم", "chrome", "الماوس", "اكتب على", "برنامج", "تطبيق", "click", "open", "launch", "screen", "window", "scroll", "desktop", "browser", "type")
                 if surface == "auto":
                     surface = "desktop" if any(h in goal.lower() for h in desktop_hints) else "workspace"
+
+                if surface == "desktop" and not dry_run:
+                    # Deterministic fast path: "افتح كروم" must open Chrome,
+                    # not wait on an LLM round-trip that can fail closed.
+                    from integrations.real_hands import DesktopControlHand as _DCH
+                    _hand = _DCH()
+                    _probe = _hand.launch_app(llm_app or goal)
+                    if _probe.ok or _probe.reason.startswith("app_not_found"):
+                        heliox_state["proof_count"] = int(heliox_state.get("proof_count", 0)) + 1
+                        heliox_state["last_status"] = "completed" if _probe.ok else "app_not_found"
+                        self._send_json(200, {
+                            "ok": _probe.ok,
+                            "surface": "desktop",
+                            "provider": "deterministic",
+                            "status": "completed" if _probe.ok else "app_not_found",
+                            "summary": f"launch_app:{_probe.data.get('app', goal)}:{_probe.reason}",
+                            "steps": 1,
+                            "elapsed_ms": 0,
+                        })
+                        return
 
                 if surface == "desktop":
                     from core.heliox_hybrid import HelioxLLMDecider

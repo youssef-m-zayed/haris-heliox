@@ -1271,6 +1271,47 @@ class DesktopControlHand:
             u32.keybd_event(vk, 0, 0x0002, 0)
         return HandResult(True, "desktop", "hotkey", "completed", data={"hotkey": norm})
 
+    _LAUNCHABLE_APPS = {
+        "chrome": ("chrome.exe", "google chrome", "كروم", "جوجل كروم"),
+        "msedge": ("msedge.exe", "edge", "microsoft edge", "ايدج", "إيدج"),
+        "notepad": ("notepad.exe", "notepad", "المفكرة", "مفكرة"),
+        "calc": ("calc.exe", "calculator", "الآلة الحاسبة", "الحاسبة"),
+        "explorer": ("explorer.exe", "file explorer", "مستكشف الملفات", "الملفات"),
+        "code": ("code.cmd", "vscode", "vs code", "visual studio code"),
+    }
+
+    def launch_app(self, app: str) -> HandResult:
+        """Launch an allowlisted desktop app by name (Arabic or English)."""
+        name = str(app or "").strip().lower()
+        exe = None
+        for key, aliases in self._LAUNCHABLE_APPS.items():
+            if name == key or any(a in name for a in aliases):
+                exe = aliases[0]
+                break
+        if exe is None:
+            return HandResult(False, "desktop", "launch_app", f"app_not_allowlisted:{app}")
+        ok_g, reason_g = self._guard_state(window_title=name)
+        if not ok_g:
+            return HandResult(False, "desktop", "launch_app", reason_g)
+        if os.name != "nt":
+            return HandResult(False, "desktop", "launch_app", f"desktop_launch_requires_windows:{os.name}")
+        import shutil
+        import subprocess
+        path = shutil.which(exe)
+        candidates = [path] if path else [
+            rf"C:\Program Files\Google\Chrome\Application\{exe}",
+            rf"C:\Program Files (x86)\Google\Chrome\Application\{exe}",
+            rf"C:\Program Files (x86)\Microsoft\Edge\Application\{exe}",
+            rf"C:\Program Files\Microsoft\Edge\Application\{exe}",
+            rf"C:\Windows\System32\{exe}",
+            rf"C:\Windows\{exe}",
+        ]
+        for cand in candidates:
+            if cand and os.path.exists(cand):
+                subprocess.Popen([cand], close_fds=True)
+                return HandResult(True, "desktop", "launch_app", "completed", data={"app": exe, "path": cand})
+        return HandResult(False, "desktop", "launch_app", f"app_not_found:{exe}")
+
     def execute_vision_action(self, action: Any, xy: Optional[tuple[int, int]], state: Any) -> tuple[bool, str]:
         """Bridge `HelioxOperator` VisionAction -> live Win32 OS input."""
         kind = getattr(action, "kind", str(action))
