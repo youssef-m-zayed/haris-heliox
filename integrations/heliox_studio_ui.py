@@ -61,12 +61,19 @@ HELIOX_CONSOLE_HTML = """<!doctype html>
   }
   .pill.ok { border-color: rgba(34,197,94,.45); color: var(--ok); background: rgba(34,197,94,.08); }
   .pill.danger { border-color: rgba(239,68,68,.55); color: var(--danger); background: rgba(239,68,68,.12); }
-  input.key, input.cmd {
+  input.key, input.cmd, select.cmd {
     background: #080e1a; border: 1px solid var(--border); color: var(--text);
     padding: 9px 12px; border-radius: 10px; font-size: 13px;
   }
   input.key { width: 240px; }
   input.cmd { flex: 1; min-width: 240px; }
+  button.voice-live {
+    background: linear-gradient(135deg, #22c55e, #0ea5e9); color: #04111f;
+    font-size: 15px; padding: 12px 22px;
+  }
+  button.voice-rec {
+    background: #ef4444; color: #fff; font-size: 15px; padding: 12px 22px;
+  }
   button {
     cursor: pointer; border: none; border-radius: 10px; padding: 10px 16px;
     font-weight: 700; font-size: 13px; background: var(--accent); color: #04111f;
@@ -150,17 +157,32 @@ HELIOX_CONSOLE_HTML = """<!doctype html>
 
   <section class="controls">
     <div class="row" style="justify-content:space-between;margin-bottom:12px;">
-      <div style="font-weight:700;font-size:14px;">تحكم فوري بالمشغّل (Human-in-the-Loop Takeover &amp; Undo)</div>
+      <div style="font-weight:700;font-size:14px;">المشغّل الصوتي والتفاعلي (Voice-First + Human Takeover &amp; Undo)</div>
       <div class="row">
         <button id="btn-preempt" class="danger">⏹ إيقاف فوري (Preempt)</button>
         <button id="btn-resume" class="ok">▶ استئناف (Resume)</button>
         <button id="btn-undo" class="warn">↩ تراجع SHA-256 (Undo)</button>
       </div>
     </div>
+    <div class="row" style="margin-bottom:10px;">
+      <button id="btn-voice" class="voice-live">🎤 تكلّم الآن (نفّذ بالصوت)</button>
+      <select id="voice-lang" class="cmd" style="flex:0 0 auto;min-width:130px;">
+        <option value="ar-EG" selected>العربية (مصر)</option>
+        <option value="en-US">English (US)</option>
+      </select>
+      <select id="exec-surface" class="cmd" style="flex:0 0 auto;min-width:165px;">
+        <option value="auto" selected>توجيه تلقائي (شاشة + ملفات)</option>
+        <option value="desktop">سطح المكتب (Skydive)</option>
+        <option value="workspace">الملفات والمشروع</option>
+      </select>
+      <label class="muted" style="display:flex;align-items:center;gap:6px;"><input id="exec-dry" type="checkbox" /> معاينة فقط (Dry-Run)</label>
+      <span id="voice-status" class="muted">اضغط المايك واتكلم مباشرة.</span>
+    </div>
     <div class="row">
-      <input id="dry-query" class="cmd" placeholder="اختبار فوري (مثال: اختبر حظر نافذة بنك أو نافذة عادية)" />
-      <button id="btn-dry">فحص Dry-Run محمي</button>
-      <button id="btn-camel" class="sec">🧬 تشغيل فحص CaMeL Provenance</button>
+      <input id="dry-query" class="cmd" placeholder="أو اكتب هنا / هيظهر كلامك هنا ويتنفّذ تلقائياً..." />
+      <button id="btn-exec">▶ نفّذ فوراً</button>
+      <button id="btn-dry" class="sec">فحص Dry-Run</button>
+      <button id="btn-camel" class="sec">🧬 فحص CaMeL Provenance</button>
     </div>
   </section>
 
@@ -259,6 +281,96 @@ $("btn-camel").onclick = async () => {
   $("proof-out").textContent = JSON.stringify(await resp.json(), null, 2);
   await refreshAll();
 };
+
+function speakBack(text, lang) {
+  try {
+    if (!("speechSynthesis" in window) || !text) return;
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(String(text).slice(0, 260));
+    u.lang = lang || "ar-EG";
+    window.speechSynthesis.speak(u);
+  } catch (_e) {}
+}
+
+async function runVoiceGoal(goalText) {
+  const q = (goalText || $("dry-query").value).trim();
+  if (!q) return;
+  $("voice-status").textContent = "جاري التنفيذ: " + q;
+  const resp = await fetch("/api/heliox/execute", {
+    method: "POST",
+    headers: hdrs(),
+    body: JSON.stringify({
+      goal: q,
+      surface: $("exec-surface").value,
+      dry_run: $("exec-dry").checked,
+      provider: "auto",
+    }),
+  });
+  const data = await resp.json();
+  $("proof-out").textContent = JSON.stringify(data, null, 2);
+  const msg = data.summary || data.reason || data.status || "تم التنفيذ";
+  $("voice-status").textContent = (data.ok ? "✅ " : "⛔ ") + msg;
+  speakBack(msg, $("voice-lang").value);
+  await refreshAll();
+}
+
+$("btn-exec").onclick = () => runVoiceGoal();
+
+const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+let activeRec = null;
+$("btn-voice").onclick = () => {
+  if (!SpeechRec) {
+    $("voice-status").textContent = "المتصفح لا يدعم Web Speech — افتح عبر START-HARIS-VOICE.bat (Microsoft Edge).";
+    return;
+  }
+  if (activeRec) {
+    try { activeRec.stop(); } catch (_e) {}
+    return;
+  }
+  const rec = new SpeechRec();
+  activeRec = rec;
+  rec.lang = $("voice-lang").value;
+  rec.interimResults = true;
+  rec.maxAlternatives = 1;
+  $("btn-voice").className = "voice-rec";
+  $("btn-voice").textContent = "🔴 بسمعك دلوقتي... اتكلم";
+  $("voice-status").textContent = "استمع الآن...";
+  rec.onresult = (ev) => {
+    let txt = "";
+    let isFinal = false;
+    for (let i = ev.resultIndex; i < ev.results.length; i++) {
+      txt += ev.results[i][0].transcript;
+      if (ev.results[i].isFinal) isFinal = true;
+    }
+    $("dry-query").value = txt.trim();
+    if (isFinal && txt.trim()) {
+      runVoiceGoal(txt.trim());
+    }
+  };
+  rec.onerror = (ev) => {
+    $("voice-status").textContent = "تعذر التقاط الصوت: " + (ev.error || "unknown");
+  };
+  rec.onend = () => {
+    activeRec = null;
+    $("btn-voice").className = "voice-live";
+    $("btn-voice").textContent = "🎤 تكلّم الآن (نفّذ بالصوت)";
+  };
+  rec.start();
+};
+
+(function bootstrapHashKey() {
+  try {
+    const h = window.location.hash || "";
+    if (h.startsWith("#key=")) {
+      const k = decodeURIComponent(h.slice(5)).trim();
+      if (k) {
+        $("opkey").value = k;
+        window.history.replaceState(null, "", window.location.pathname);
+        refreshAll();
+      }
+    }
+  } catch (_e) {}
+})();
 </script>
 </body>
 </html>

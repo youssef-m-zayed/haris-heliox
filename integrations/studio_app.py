@@ -589,6 +589,97 @@ def make_studio_server(
                     "proof_receipts": res.proof_receipts,
                 })
                 return
+            if path == "/api/heliox/execute":
+                goal = str(body.get("goal") or "").strip()
+                if not goal:
+                    self._send_json(400, {"ok": False, "reason": "missing_goal"})
+                    return
+                if heliox_state.get("preempted"):
+                    self._send_json(200, {"ok": False, "status": "human_preempted", "reason": "human_preempted"})
+                    return
+                from core.vision_loop import NeverWindowGuard
+                blocked_win, block_reason = NeverWindowGuard.is_blocked(window_title=goal, process_name="")
+                if blocked_win:
+                    rec = heliox_proof.append(
+                        event_type="heliox_voice_execute",
+                        actor_kind="human",
+                        actor_id="voice_operator",
+                        intent=goal[:160],
+                        verdict="block",
+                        reason_codes=[block_reason],
+                        outcome_status="blocked",
+                    )
+                    heliox_state["proof_count"] = int(heliox_state.get("proof_count", 0)) + 1
+                    heliox_state["last_status"] = "blocked_never_window"
+                    self._send_json(200, {"ok": False, "status": "blocked", "reason": block_reason, "proof_leaf": rec.get("entry_hash")})
+                    return
+
+                surface = str(body.get("surface") or "auto").lower().strip()
+                dry_run = bool(body.get("dry_run", False))
+                desktop_hints = ("افتح", "اضغط", "دوس", "شاشة", "متصفح", "الماوس", "اكتب على", "click", "open", "screen", "window", "scroll", "desktop", "browser", "type")
+                if surface == "auto":
+                    surface = "desktop" if any(h in goal.lower() for h in desktop_hints) else "workspace"
+
+                if surface == "desktop":
+                    from core.heliox_hybrid import HelioxLLMDecider
+                    from core.heliox_operator import HelioxOperator
+                    from integrations.native_axtree import NativeAXTreeObserver
+                    from integrations.real_hands import DesktopControlHand
+                    prov = str(body.get("provider") or "").strip().lower()
+                    if not prov or prov == "auto":
+                        if os.environ.get("GEMINI_API_KEY"):
+                            prov = "gemini"
+                        elif os.environ.get("OPENAI_API_KEY"):
+                            prov = "openai"
+                        elif os.environ.get("ANTHROPIC_API_KEY"):
+                            prov = "anthropic"
+                        else:
+                            prov = "ollama"
+                    decider = HelioxLLMDecider(provider=prov)
+                    hand = DesktopControlHand()
+                    op = HelioxOperator(
+                        target="desktop",
+                        observer=NativeAXTreeObserver().observe,
+                        executor=(lambda a, xy, st: (True, "dry_run_ok")) if dry_run else hand.execute_vision_action,
+                        decider=decider,
+                        proof_chain=heliox_proof,
+                        dry_run=dry_run,
+                    )
+                    hres = op.run(goal)
+                    heliox_state["proof_count"] = int(heliox_state.get("proof_count", 0)) + len(hres.steps)
+                    heliox_state["last_status"] = hres.status
+                    self._send_json(200, {
+                        "ok": hres.status == "completed",
+                        "surface": "desktop",
+                        "provider": prov,
+                        "status": hres.status,
+                        "summary": hres.final_message,
+                        "steps": len(hres.steps),
+                        "elapsed_ms": hres.elapsed_ms,
+                    })
+                    return
+
+                res_b = brain.run(goal, dry_run=dry_run).to_dict()
+                ok_b = res_b.get("status") in ("completed", "dry_run", "ok")
+                rec = heliox_proof.append(
+                    event_type="heliox_voice_execute",
+                    actor_kind="human",
+                    actor_id="voice_operator",
+                    intent=goal[:160],
+                    verdict="allow" if ok_b else "deny",
+                    outcome_status=str(res_b.get("status", "executed")),
+                )
+                heliox_state["proof_count"] = int(heliox_state.get("proof_count", 0)) + 1
+                heliox_state["last_status"] = str(res_b.get("status", "completed"))
+                self._send_json(200, {
+                    "ok": ok_b,
+                    "surface": "workspace",
+                    "status": res_b.get("status"),
+                    "summary": res_b.get("summary") or f"{res_b.get('status')}: {len(res_b.get('steps', []))} step(s)",
+                    "result": res_b,
+                    "proof_leaf": rec.get("entry_hash"),
+                })
+                return
             self._send_json(404, {"error": "not_found"})
 
     srv = ThreadingHTTPServer((host, port), Handler)
