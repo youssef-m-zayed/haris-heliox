@@ -14,7 +14,7 @@ HELIOX_CONSOLE_HTML = """<!doctype html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Haris + Heliox v6.5 — Live PC &amp; Android Operator Console</title>
+<title>Haris + Heliox v7.0 — Live PC &amp; Android Operator Console</title>
 <style nonce="__CSP_NONCE__">
   :root {
     --bg: #060a12;
@@ -117,7 +117,7 @@ HELIOX_CONSOLE_HTML = """<!doctype html>
     <div class="brand">
       <div class="logo">HX</div>
       <div>
-        <div class="title">Haris + Heliox v6.5 <span class="muted">Live Operator Console</span></div>
+        <div class="title">Haris + Heliox v7.0 <span class="muted">Live Operator Console</span></div>
         <div class="muted">مشغّل الكمبيوتر والموبايل المفتوح ($0/mo • MIT) محمي بنواة Haris الحتمية</div>
       </div>
     </div>
@@ -160,6 +160,7 @@ HELIOX_CONSOLE_HTML = """<!doctype html>
     <div class="row">
       <input id="dry-query" class="cmd" placeholder="اختبار فوري (مثال: اختبر حظر نافذة بنك أو نافذة عادية)" />
       <button id="btn-dry">فحص Dry-Run محمي</button>
+      <button id="btn-camel" class="sec">🧬 تشغيل فحص CaMeL Provenance</button>
     </div>
   </section>
 
@@ -200,7 +201,7 @@ async function refreshAll() {
     const hx = st.heliox || {};
     const sb = st.os_sandbox || {};
     $("val-status").textContent = hx.preempted ? "PREEMPTED" : (hx.last_status || "idle");
-    $("val-sandbox").textContent = (sb.os || "unknown") + " (" + (sb.status || "n/a") + ")";
+    $("val-sandbox").textContent = (sb.os || "unknown") + " (" + (sb.status || "n/a") + (sb.backend ? " · " + sb.backend : "") + ")";
     const pill = $("state-pill");
     pill.textContent = hx.preempted ? "PREEMPTED — تحكم بشري" : "ACTIVE — محمي بـ Haris";
     pill.className = hx.preempted ? "pill danger" : "pill ok";
@@ -249,6 +250,12 @@ $("btn-undo").onclick = async () => {
 $("btn-dry").onclick = async () => {
   const q = $("dry-query").value.trim() || "Workspace Overview";
   const resp = await fetch("/api/heliox/dry-run", { method: "POST", headers: hdrs(), body: JSON.stringify({ query: q }) });
+  $("proof-out").textContent = JSON.stringify(await resp.json(), null, 2);
+  await refreshAll();
+};
+$("btn-camel").onclick = async () => {
+  const q = $("dry-query").value.trim() || "Summarize inbox and reply to bob@company.com";
+  const resp = await fetch("/api/heliox/provenance", { method: "POST", headers: hdrs(), body: JSON.stringify({ user_query: q }) });
   $("proof-out").textContent = JSON.stringify(await resp.json(), null, 2);
   await refreshAll();
 };

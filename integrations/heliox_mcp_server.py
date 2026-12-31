@@ -207,7 +207,7 @@ class HelioxMCPServer:
                 "result": {
                     "protocolVersion": negotiated,
                     "capabilities": {"tools": {"listChanged": False}},
-                    "serverInfo": {"name": "haris-heliox-mcp", "version": "6.5.0"},
+                    "serverInfo": {"name": "haris-heliox-mcp", "version": "7.0.0"},
                 },
             }
 

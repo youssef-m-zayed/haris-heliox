@@ -139,14 +139,14 @@ class TestV65ScannerSarifAndAgentDojo(unittest.TestCase):
         pyproject_raw = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
         if tomllib is not None:
             pyproject = tomllib.loads(pyproject_raw)
-            self.assertEqual(pyproject["project"]["version"], "6.5.0")
+            self.assertEqual(pyproject["project"]["version"], "7.0.0")
             self.assertEqual(pyproject["project"]["scripts"]["haris"], "cli.haris_cli:main")
             self.assertEqual(pyproject["project"]["scripts"]["haris-one"], "cli.haris_cli:main")
             pkgs = pyproject["tool"]["setuptools"]["packages"]["find"]["include"]
             for expected in ("core*", "integrations*", "cli*", "bench*", "examples*", "scripts*"):
                 self.assertIn(expected, pkgs)
         else:
-            self.assertIn('version = "6.5.0"', pyproject_raw)
+            self.assertIn('version = "7.0.0"', pyproject_raw)
             self.assertIn('haris = "cli.haris_cli:main"', pyproject_raw)
             self.assertIn('haris-one = "cli.haris_cli:main"', pyproject_raw)
             for expected in ('"core*"', '"integrations*"', '"cli*"', '"bench*"', '"examples*"', '"scripts*"'):

@@ -1,4 +1,4 @@
-# Haris ONE + Heliox v6.5 — Open-Source Launch & Growth Kit
+# Haris ONE + Heliox v7.0 — Open-Source Launch & Growth Kit
 
 > Grounded strictly in verified repository facts (`.agents/product-marketing.md`).  
 > Never quote synthetic offline taxonomy results as live GPT/Claude/Gemini numbers — only publish live LLM numbers after running `--live-agentdojo` with real API keys and saving the output logs.

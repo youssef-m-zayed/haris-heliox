@@ -1,0 +1,52 @@
+name: Rust Native Wheels (PyO3 abi3)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-wheels:
+    name: Build _haris_core abi3 wheel (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build native PyO3 abi3 wheel (_haris_core)
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip maturin
+          maturin build --manifest-path rust/haris-core/Cargo.toml --release --out dist
+
+      - name: Verify built wheel loads cleanly
+        shell: bash
+        run: |
+          python -m pip install --force-reinstall dist/*.whl
+          python -c "import _haris_core, json; caps = json.loads(_haris_core.runtime_capabilities_json()); print('NATIVE_WHEEL_OK:', caps); assert caps['backend'] == 'rust-core'"
+
+      - name: Upload native wheel artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: haris-core-wheels-${{ matrix.os }}
+          path: dist/*.whl

@@ -1,15 +1,15 @@
 {
   "bomFormat": "CycloneDX",
   "specVersion": "1.6",
-  "serialNumber": "urn:uuid:3d8bb4bf-0b14-5fc4-a076-5176709295eb",
+  "serialNumber": "urn:uuid:6bd54c03-16ca-5397-bf31-32338e414121",
   "version": 1,
   "metadata": {
     "timestamp": "2026-12-30T18:08:48Z",
     "component": {
       "type": "application",
-      "bom-ref": "pkg:pypi/haris-one@6.5.0",
+      "bom-ref": "pkg:pypi/haris-one@7.0.0",
       "name": "haris-one",
-      "version": "6.5.0",
+      "version": "7.0.0",
       "description": "Haris ONE — Autonomous AI Personal & Enterprise Operator with fail-closed security guardrails and RFC 8785/9162 proof-carrying receipts (pure Python stdlib).",
       "licenses": [
         {
@@ -18,11 +18,11 @@
           }
         }
       ],
-      "purl": "pkg:pypi/haris-one@6.5.0",
+      "purl": "pkg:pypi/haris-one@7.0.0",
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "f942eebc33d34ac350df02b4621cdc1a138364cf68347e5547f3b3e5b9ce1c44"
+          "content": "3b4dd544f8cc9b06819e24add1af4b9a81478da3cccf47140095fe43593e5755"
         }
       ]
     }
@@ -30,7 +30,7 @@
   "components": [],
   "dependencies": [
     {
-      "ref": "pkg:pypi/haris-one@6.5.0",
+      "ref": "pkg:pypi/haris-one@7.0.0",
       "dependsOn": []
     }
   ]

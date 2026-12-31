@@ -1,6 +1,6 @@
 # Product Marketing Context — Haris ONE + Heliox
 
-**Document version:** v1.0  
+**Document version:** v2.0 (v7.0.0 CaMeL + Win32 Kernel Isolation)
 **Last updated:** 2026-12-31
 
 ## Product Overview

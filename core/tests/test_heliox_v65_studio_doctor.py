@@ -57,7 +57,7 @@ class TestHelioxV65StudioAndDoctor(unittest.TestCase):
             self.assertIn("nonce-", csp)
             self.assertIn("frame-ancestors 'none'", csp)
             html = r.read().decode("utf-8")
-            self.assertIn("Haris + Heliox v6.5", html)
+            self.assertIn("Haris + Heliox v7.0", html)
             self.assertIn("Preempt", html)
             self.assertIn("ProofChain", html)
 
@@ -116,7 +116,7 @@ class TestHelioxV65StudioAndDoctor(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, msg=proc.stderr)
         data = json.loads(proc.stdout)
         self.assertTrue(data["ok"])
-        self.assertEqual(data["version"], "6.5.0")
+        self.assertEqual(data["version"], "7.0.0")
 
     def test_readme_documents_twin_product_and_quickstart(self) -> None:
         readme = (ROOT / "README.md").read_text(encoding="utf-8")

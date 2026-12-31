@@ -1,4 +1,4 @@
-# Heliox + Haris ONE Quickstart (v6.5)
+# Heliox + Haris ONE Quickstart (v7.0)
 
 **Heliox** is the open-source local Desktop + Android Phone + Workspace Operator ($0/month, any-LLM, Pure MIT).
 **Haris ONE** is the deterministic safety kernel wired underneath every Heliox action.

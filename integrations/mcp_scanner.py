@@ -676,7 +676,7 @@ def passes_threshold(report: ScanReport, *, fail_on: str = "high") -> bool:
     return not any(SEVERITY_RANK.get(f.severity, 0) >= min_rank for f in report.findings)
 
 
-def to_sarif_v210(report: ScanReport, *, tool_version: str = "6.5.0") -> Dict[str, Any]:
+def to_sarif_v210(report: ScanReport, *, tool_version: str = "7.0.0") -> Dict[str, Any]:
     """Serialize a ScanReport into OASIS SARIF v2.1.0 for GitHub Code Scanning."""
     used_rules = {f.rule_id for f in report.findings}
     rule_defs = []

@@ -31,6 +31,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from core.os_isolation import Win32JobSandbox
 from core.redactor import redact_payload
 
 try:
@@ -118,6 +119,9 @@ class SandboxPolicy:
     max_file_bytes: int = 2 * 1024 * 1024
     max_open_files: int = 64
     max_output_bytes: int = 32 * 1024
+    max_memory_mb: int = 256
+    max_processes: int = 8
+    enforce_os_job: bool = True
     redact_output: bool = True
     redact_pii: bool = False
     extra_env_allowlist: frozenset[str] = frozenset()
@@ -133,6 +137,10 @@ class SandboxPolicy:
             raise ValueError("max_open_files must be an integer >= 8")
         if not isinstance(self.max_output_bytes, int) or isinstance(self.max_output_bytes, bool) or self.max_output_bytes < 0:
             raise ValueError("max_output_bytes must be an integer >= 0")
+        if not isinstance(self.max_memory_mb, int) or isinstance(self.max_memory_mb, bool) or self.max_memory_mb < 32:
+            raise ValueError("max_memory_mb must be an integer >= 32")
+        if not isinstance(self.max_processes, int) or isinstance(self.max_processes, bool) or self.max_processes < 1:
+            raise ValueError("max_processes must be an integer >= 1")
 
 
 @dataclass(frozen=True)
@@ -147,6 +155,7 @@ class SandboxResult:
     redaction_count: int = 0
     timed_out: bool = False
     argv: list[str] = field(default_factory=list)
+    os_isolation_backend: str = "none"
 
 
 class HarisSandboxRunner:
@@ -429,8 +438,19 @@ class HarisSandboxRunner:
             return SandboxResult(False, "blocked", f"cwd_blocked:{exc}", argv=clean_argv)
 
         t0 = time.perf_counter()
+        iso_backend = "posix_rlimit_pgroup" if os.name == "posix" else "windows_process"
+        win_job: Win32JobSandbox | None = None
         with tempfile.TemporaryDirectory(prefix="haris_sbx_") as sbx_home:
             env = self._build_scrubbed_env(sbx_home, extra_env)
+            if os.name == "nt" and self.policy.enforce_os_job:
+                win_job = Win32JobSandbox(
+                    max_processes=self.policy.max_processes,
+                    max_memory_mb=self.policy.max_memory_mb,
+                    restrict_ui=True,
+                    kill_on_close=True,
+                )
+                if not win_job.start():
+                    win_job = None
             try:
                 proc = subprocess.Popen(
                     clean_argv,
@@ -443,12 +463,18 @@ class HarisSandboxRunner:
                     start_new_session=True,
                     preexec_fn=self._make_preexec(),
                 )
+                if win_job is not None and hasattr(proc, "_handle"):
+                    assigned, _assign_msg = win_job.assign_process_handle(int(proc._handle))
+                    if assigned:
+                        iso_backend = "win32_job_object_ui_guard"
+                raw_out, raw_err, timed_out = self._stream_bounded_pipes(proc)
             except FileNotFoundError:
-                return SandboxResult(False, "blocked", f"binary_not_found:{clean_argv[0]}", argv=clean_argv)
+                return SandboxResult(False, "blocked", f"binary_not_found:{clean_argv[0]}", argv=clean_argv, os_isolation_backend=iso_backend)
             except OSError as exc:
-                return SandboxResult(False, "blocked", f"spawn_failed:{exc}", argv=clean_argv)
-
-            raw_out, raw_err, timed_out = self._stream_bounded_pipes(proc)
+                return SandboxResult(False, "blocked", f"spawn_failed:{exc}", argv=clean_argv, os_isolation_backend=iso_backend)
+            finally:
+                if win_job is not None:
+                    win_job.close()
 
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         out_txt = raw_out.decode("utf-8", errors="replace")
@@ -472,6 +498,7 @@ class HarisSandboxRunner:
                 redaction_count=redactions,
                 timed_out=True,
                 argv=clean_argv,
+                os_isolation_backend=iso_backend,
             )
 
         return SandboxResult(
@@ -485,4 +512,5 @@ class HarisSandboxRunner:
             redaction_count=redactions,
             timed_out=False,
             argv=clean_argv,
+            os_isolation_backend=iso_backend,
         )

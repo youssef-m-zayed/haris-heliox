@@ -221,7 +221,7 @@ def run_smoke_checks(workspace: str | os.PathLike | None = None) -> dict[str, An
     failed = [c for c in checks if c["status"] == "FAIL"]
     return {
         "ok": len(failed) == 0,
-        "version": "6.5.0",
+        "version": "7.0.0",
         "platform": f"{platform.system()} {platform.release()}",
         "passed": sum(1 for c in checks if c["status"] == "PASS"),
         "skipped": sum(1 for c in checks if c["status"] == "SKIP"),

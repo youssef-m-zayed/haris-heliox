@@ -45,6 +45,7 @@ jobs:
           python bench/run_v6_bench.py
           python bench/run_agentdojo.py
           python examples/viral_arena_demo.py --json
+          python -m cli.haris_cli camel-demo --json
           python -m cli.haris_cli heliox-doctor --json
           python -m cli.haris_cli scan --path . --fail-on high --sarif haris-self-scan.sarif
 
