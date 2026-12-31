@@ -8,3 +8,5 @@ build/
 haris-scan-summary.json
 agentdojo_logs/
 .tmp*/
+target/
+rust/target/
