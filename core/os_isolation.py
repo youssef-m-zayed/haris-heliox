@@ -238,3 +238,49 @@ def build_firecracker_profile(
         },
         "network-interfaces": [],
     }
+
+
+@dataclass(frozen=True)
+class SandboxProbeReport:
+    """Explicit OS sandbox capability report (prevents OpenShell#803 silent fail-open)."""
+
+    status: str  # AVAILABLE | NOT_IMPLEMENTED | NOT_ENABLED | BLOCKED_BY_CONTAINER | UNSUPPORTED_OS
+    os_name: str
+    landlock_abi: int
+    allow_loopback_dev: bool
+    fail_closed_ready: bool
+    reason: str
+
+
+def probe_os_sandbox(*, fail_closed: bool = True, allow_loopback_dev: bool = False) -> SandboxProbeReport:
+    """Explicitly probe host OS kernel isolation without ever silently failing open."""
+    sys_name = platform.system()
+    if sys_name != "Linux":
+        return SandboxProbeReport(
+            status="UNSUPPORTED_OS",
+            os_name=sys_name,
+            landlock_abi=0,
+            allow_loopback_dev=allow_loopback_dev,
+            fail_closed_ready=not fail_closed,
+            reason=f"Linux Landlock unavailable on {sys_name}; use macOS Seatbelt / Windows AppContainer / microVM backend.",
+        )
+    abi = probe_landlock_abi()
+    if abi > 0:
+        return SandboxProbeReport(
+            status="AVAILABLE",
+            os_name=sys_name,
+            landlock_abi=abi,
+            allow_loopback_dev=allow_loopback_dev,
+            fail_closed_ready=True,
+            reason=f"Linux Landlock LSM active (ABI v{abi}).",
+        )
+    in_container = os.path.exists("/.dockerenv") or os.path.exists("/run/.containerenv")
+    status = "BLOCKED_BY_CONTAINER" if in_container else "NOT_ENABLED"
+    return SandboxProbeReport(
+        status=status,
+        os_name=sys_name,
+        landlock_abi=0,
+        allow_loopback_dev=allow_loopback_dev,
+        fail_closed_ready=not fail_closed,
+        reason="Landlock ABI=0 (disabled in kernel/WSL2 or blocked by container seccomp); refusing silent fail-open." if fail_closed else "Landlock ABI=0 (explicitly running in non-strict mode).",
+    )

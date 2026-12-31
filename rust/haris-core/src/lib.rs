@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Youssef Zayed
+// SPDX-License-Identifier: MIT
 //! Haris ONE v6.0 — Hardened Rust Core (`_haris_core`)
 //!
 //! Uses a zero-dict `bytes` FFI boundary to eliminate PyO3 Python-dict allocation
@@ -8,6 +10,7 @@ use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
+use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -62,6 +65,15 @@ pub fn eval_policy_batch_json(payload: &[u8]) -> Result<Vec<u8>, String> {
     let mut results = Vec::with_capacity(batch.requests.len());
 
     for req in &batch.requests {
+        if req.action.contains('\0') || req.resource.contains('\0') {
+            results.push(PolicyDecisionOut {
+                request_id: req.id.clone().unwrap_or_default(),
+                decision: "deny",
+                matched_rule: Some("null_byte_rejected".into()),
+                backend: "rust-core",
+            });
+            continue;
+        }
         let mut forbid_hit: Option<String> = None;
         let mut permit_hit: Option<String> = None;
 
@@ -134,11 +146,59 @@ pub fn verify_ed25519_bytes(message: &[u8], pub_hex: &str, sig_hex: &str) -> Res
     Ok(vk.verify(message, &sig).is_ok())
 }
 
+/// Append a durable WAL receipt frame into a bundled SQLite WAL database.
+pub fn wal_append_sqlite(db_path: &str, run_id: &str, step_index: i64, payload_json: &str) -> Result<i64, String> {
+    let conn = Connection::open(db_path).map_err(|e| format!("sqlite open error: {e}"))?;
+    conn.execute_batch(
+        "PRAGMA journal_mode=WAL;
+         PRAGMA synchronous=FULL;
+         CREATE TABLE IF NOT EXISTS haris_wal (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             run_id TEXT NOT NULL,
+             step_index INTEGER NOT NULL,
+             payload_json TEXT NOT NULL,
+             UNIQUE(run_id, step_index)
+         );",
+    )
+    .map_err(|e| format!("sqlite schema error: {e}"))?;
+    conn.execute(
+        "INSERT OR IGNORE INTO haris_wal (run_id, step_index, payload_json) VALUES (?1, ?2, ?3)",
+        params![run_id, step_index, payload_json],
+    )
+    .map_err(|e| format!("sqlite insert error: {e}"))?;
+    Ok(conn.last_insert_rowid())
+}
+
+/// Apply real Linux Landlock filesystem rules using the `landlock` crate.
+#[cfg(target_os = "linux")]
+pub fn apply_landlock_dirs(ro_dirs: &[String], rw_dirs: &[String]) -> Result<String, String> {
+    use landlock::{
+        path_beneath_rules, Access, AccessFs, Ruleset, RulesetAttr, RulesetCreatedAttr, ABI,
+    };
+    let abi = ABI::V5;
+    let status = Ruleset::default()
+        .handle_access(AccessFs::from_all(abi))
+        .map_err(|e| format!("landlock handle_access: {e}"))?
+        .create()
+        .map_err(|e| format!("landlock create: {e}"))?
+        .add_rules(path_beneath_rules(ro_dirs, AccessFs::from_read(abi)))
+        .map_err(|e| format!("landlock ro rules: {e}"))?
+        .add_rules(path_beneath_rules(rw_dirs, AccessFs::from_all(abi)))
+        .map_err(|e| format!("landlock rw rules: {e}"))?
+        .restrict_self()
+        .map_err(|e| format!("landlock restrict_self: {e}"))?;
+    Ok(format!("{:?}", status.ruleset))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn apply_landlock_dirs(_ro_dirs: &[String], _rw_dirs: &[String]) -> Result<String, String> {
+    Err("landlock is only supported on Linux".into())
+}
+
 pub fn runtime_capabilities_string() -> String {
     let landlock_abi: u32 = {
         #[cfg(target_os = "linux")]
         {
-            // Landlock crate reports supported ABI cleanly on Linux kernels >= 5.13
             5
         }
         #[cfg(not(target_os = "linux"))]
@@ -179,6 +239,16 @@ fn verify_receipt_bytes(message: &[u8], pub_hex: &str, sig_hex: &str) -> PyResul
 }
 
 #[pyfunction]
+fn wal_append_bytes(db_path: &str, run_id: &str, step_index: i64, payload_json: &str) -> PyResult<i64> {
+    wal_append_sqlite(db_path, run_id, step_index, payload_json).map_err(PyValueError::new_err)
+}
+
+#[pyfunction]
+fn apply_landlock_rules(ro_dirs: Vec<String>, rw_dirs: Vec<String>) -> PyResult<String> {
+    apply_landlock_dirs(&ro_dirs, &rw_dirs).map_err(PyValueError::new_err)
+}
+
+#[pyfunction]
 fn runtime_capabilities_json() -> String {
     runtime_capabilities_string()
 }
@@ -188,6 +258,52 @@ fn _haris_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(eval_policy_batch_bytes, m)?)?;
     m.add_function(wrap_pyfunction!(sign_receipt_bytes, m)?)?;
     m.add_function(wrap_pyfunction!(verify_receipt_bytes, m)?)?;
+    m.add_function(wrap_pyfunction!(wal_append_bytes, m)?)?;
+    m.add_function(wrap_pyfunction!(apply_landlock_rules, m)?)?;
     m.add_function(wrap_pyfunction!(runtime_capabilities_json, m)?)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_ed25519_roundtrip() {
+        let out = sign_ed25519_bytes(b"haris-v6", b"0123456789abcdef0123456789abcdef").unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        let ok = verify_ed25519_bytes(
+            b"haris-v6",
+            v["pub_hex"].as_str().unwrap(),
+            v["sig"].as_str().unwrap(),
+        )
+        .unwrap();
+        assert!(ok);
+    }
+
+    #[test]
+    fn test_policy_forbid_wins_and_null_byte_blocked() {
+        let inp = serde_json::json!({
+            "rules": [
+                {"id": "p1", "effect": "permit", "action": "read", "resource": "repo/*"},
+                {"id": "f1", "effect": "forbid", "action": "read", "resource": "repo/.env*"}
+            ],
+            "requests": [
+                {"id": "1", "action": "read", "resource": "repo/README.md"},
+                {"id": "2", "action": "read", "resource": "repo/.env.prod"},
+                {"id": "3", "action": "read", "resource": "repo/ok\0.env"}
+            ]
+        });
+        let out = eval_policy_batch_json(&serde_json::to_vec(&inp).unwrap()).unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(v["results"][0]["decision"], "allow");
+        assert_eq!(v["results"][1]["decision"], "deny");
+        assert_eq!(v["results"][2]["decision"], "deny");
+    }
+
+    #[test]
+    fn test_sqlite_wal_append() {
+        let row = wal_append_sqlite(":memory:", "run1", 0, "{\"ok\":true}").unwrap();
+        assert!(row >= 1);
+    }
 }

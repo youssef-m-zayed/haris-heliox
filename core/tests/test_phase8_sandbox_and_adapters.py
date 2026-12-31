@@ -126,11 +126,17 @@ class TestOSLevelSandboxRunnerAndRT6(unittest.TestCase):
     def test_redacts_secrets_and_kills_timeout_and_blocks_cwd_escape(self):
         with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as outside:
             root = Path(td)
-            (root / "escape_link").symlink_to(outside)
+            bad_cwds = ["../", str(Path(outside).resolve())]
+            try:
+                (root / "escape_link").symlink_to(outside)
+                bad_cwds.append("escape_link")
+            except OSError:
+                # Creating symlinks on Windows without Developer Mode requires elevation.
+                pass
             sbx = HarisSandboxRunner(root, policy=self._py_policy(timeout_sec=0.4, cpu_limit_sec=2))
 
             r_sec = sbx.run(["python3", "-c", "print('leaked=sk-proj-1234567890abcdef1234567890abcdef')"])
-            self.assertTrue(r_sec.ok)
+            self.assertTrue(r_sec.ok, r_sec)
             self.assertNotIn("sk-proj-1234567890", r_sec.stdout)
             self.assertGreaterEqual(r_sec.redaction_count, 1)
 
@@ -139,8 +145,8 @@ class TestOSLevelSandboxRunnerAndRT6(unittest.TestCase):
             self.assertTrue(r_to.timed_out)
             self.assertEqual(r_to.reason, "sandbox_timeout_killed")
 
-            for bad_cwd in ("../", "escape_link", "/tmp"):
-                rc = sbx.run(["echo", "hi"], rel_cwd=bad_cwd)
+            for bad_cwd in bad_cwds:
+                rc = sbx.run(["git", "status"], rel_cwd=bad_cwd)
                 self.assertFalse(rc.ok)
                 self.assertIn("cwd_blocked", rc.reason)
 

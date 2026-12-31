@@ -219,7 +219,10 @@ class TestRT5ReversibleFS(unittest.TestCase):
             # Case 18: existing file replaced by symlink -> victim.txt
             _, h1 = hand.execute({"op": "write", "path": "orig.txt", "content": "MODIFIED"})
             (root / "orig.txt").unlink()
-            (root / "orig.txt").symlink_to(root / "victim.txt")
+            try:
+                (root / "orig.txt").symlink_to(root / "victim.txt")
+            except OSError as exc:
+                self.skipTest(f"symlink creation requires OS privilege on this platform: {exc}")
             rb1 = h1.rollback()
             self.assertTrue(rb1["ok"])
             self.assertEqual((root / "victim.txt").read_text(encoding="utf-8"), "VICTIM_SAFE")

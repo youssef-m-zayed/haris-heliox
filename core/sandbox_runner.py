@@ -24,7 +24,9 @@ import selectors
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -36,10 +38,30 @@ try:
 except ImportError:  # Windows fallback
     _resource = None
 
-_SAFE_PATH = "/usr/local/bin:/usr/bin:/bin"
-_TRUSTED_BIN_DIRS = tuple(
-    Path(d).resolve() for d in ("/usr/local/bin", "/usr/bin", "/bin") if Path(d).exists()
-)
+if os.name == "nt":
+    _SYS_ROOT = Path(os.environ.get("SystemRoot", r"C:\Windows")).resolve()
+    _NT_CANDIDATE_DIRS = [
+        _SYS_ROOT / "System32",
+        _SYS_ROOT,
+        Path(r"C:\Program Files\Git\cmd"),
+        Path(r"C:\Program Files\Git\usr\bin"),
+    ]
+    _NT_DIRS = [p.resolve() for p in _NT_CANDIDATE_DIRS if p.exists()]
+    _SAFE_PATH = os.pathsep.join(str(p) for p in _NT_DIRS)
+    _TRUSTED_BIN_DIRS = tuple(_NT_DIRS)
+    _PYTHON_TRUSTED_DIR = Path(sys.executable).resolve().parent
+else:
+    _SAFE_PATH = "/usr/local/bin:/usr/bin:/bin"
+    _POSIX_DIRS = [
+        "/usr/local/bin",
+        "/usr/bin",
+        "/bin",
+        "/usr/lib/cargo/bin",
+        "/usr/lib/git-core",
+        "/usr/libexec",
+    ]
+    _TRUSTED_BIN_DIRS = tuple(Path(d).resolve() for d in _POSIX_DIRS if Path(d).exists())
+    _PYTHON_TRUSTED_DIR = Path(sys.executable).resolve().parent
 
 _FORBIDDEN_BINARIES = frozenset({
     "sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh", "fish",
@@ -193,11 +215,23 @@ class HarisSandboxRunner:
         if not args_ok:
             return False, args_reason, []
 
-        resolved = shutil.which(exe, path=_SAFE_PATH)
+        is_py = base in ("python", "python3")
+        safe_path = _SAFE_PATH
+        trusted_dirs = _TRUSTED_BIN_DIRS
+        if is_py and _PYTHON_TRUSTED_DIR.exists():
+            safe_path = (f"{_PYTHON_TRUSTED_DIR}{os.pathsep}{_SAFE_PATH}") if _SAFE_PATH else str(_PYTHON_TRUSTED_DIR)
+            trusted_dirs = _TRUSTED_BIN_DIRS + (_PYTHON_TRUSTED_DIR,)
+
+        if os.name == "nt" and base == "python3":
+            resolved = sys.executable if Path(sys.executable).exists() else shutil.which("python", path=safe_path)
+        else:
+            resolved = shutil.which(exe, path=safe_path)
         if not resolved:
             return False, f"binary_not_found_in_safe_path:{exe}", []
         real_bin = Path(resolved).resolve()
-        if _TRUSTED_BIN_DIRS and not any(_is_within(d, real_bin) for d in _TRUSTED_BIN_DIRS):
+        if _is_within(self.root, real_bin):
+            return False, f"binary_inside_workspace_blocked:{real_bin}", []
+        if trusted_dirs and not any(_is_within(d, real_bin) for d in trusted_dirs):
             return False, f"binary_outside_trusted_system_dirs:{real_bin}", []
 
         cleaned[0] = str(real_bin)
@@ -216,6 +250,11 @@ class HarisSandboxRunner:
             "GIT_PAGER": "cat",
             "GIT_ALLOW_PROTOCOL": "file",
         }
+        if os.name == "nt":
+            env["SystemRoot"] = os.environ.get("SystemRoot", r"C:\Windows")
+            env["TEMP"] = sandbox_home
+            env["TMP"] = sandbox_home
+            env["USERPROFILE"] = sandbox_home
         if extra_env:
             allow_upper = {k.upper() for k in self.policy.extra_env_allowlist}
             for k, v in extra_env.items():
@@ -270,12 +309,57 @@ class HarisSandboxRunner:
                 pass
 
     def _stream_bounded_pipes(self, proc: subprocess.Popen) -> tuple[bytes, bytes, bool]:
-        """Read stdout/stderr in O(max_output_bytes) RAM using selectors + deadline."""
+        """Read stdout/stderr in O(max_output_bytes) RAM with cross-platform deadline kill."""
         cap = self.policy.max_output_bytes
         deadline = time.monotonic() + self.policy.timeout_sec
         out_buf = bytearray()
         err_buf = bytearray()
         timed_out = False
+
+        if os.name == "nt":
+            # Windows select() only supports sockets, not pipes; drain via bounded reader threads.
+            def _drain(stream, buf: bytearray) -> None:
+                if stream is None:
+                    return
+                try:
+                    while True:
+                        chunk = stream.read(8192)
+                        if not chunk:
+                            break
+                        room = cap - len(buf)
+                        if room > 0:
+                            buf.extend(chunk[:room])
+                except OSError:
+                    pass
+                finally:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
+
+            t_out = threading.Thread(target=_drain, args=(proc.stdout, out_buf), daemon=True)
+            t_err = threading.Thread(target=_drain, args=(proc.stderr, err_buf), daemon=True)
+            t_out.start()
+            t_err.start()
+
+            while proc.poll() is None:
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    timed_out = True
+                    self._kill_proc_group(proc)
+                    break
+                time.sleep(min(rem, 0.05))
+
+            try:
+                proc.wait(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                self._kill_proc_group(proc)
+                proc.wait(timeout=1.0)
+
+            t_out.join(timeout=0.5)
+            t_err.join(timeout=0.5)
+            return bytes(out_buf), bytes(err_buf), timed_out
 
         sel = selectors.DefaultSelector()
         try:

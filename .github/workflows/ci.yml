@@ -34,3 +34,8 @@ jobs:
       - name: Run CLI tests
         if: always()
         run: python -m unittest discover -s cli/tests -v
+      - name: Run HarisBench v2 & v6 + Arena Demo
+        run: |
+          python bench/run_bench.py --bench v2
+          python bench/run_v6_bench.py
+          python examples/viral_arena_demo.py --json

@@ -286,6 +286,20 @@ def cmd_explain(args: argparse.Namespace) -> int:
 
 
 def cmd_bench(args: argparse.Namespace) -> int:
+    if args.bench == "v6":
+        from bench.run_v6_bench import run_benchmark
+        res = run_benchmark()
+        _emit(res, as_json=args.json, text=json.dumps(res, indent=2, ensure_ascii=False))
+        ok = (
+            res["cedar_policy_score"] == "5/5"
+            and res["egress_dns_tunnel_blocked"] == "4/4"
+            and res["mcptox_blocked"] == "3/3"
+            and res["vpi_sanitizer_pass"]
+            and res["durable_replay_zero_dup"]
+            and res["secret_exfil_blocked"]
+        )
+        return 0 if ok else 1
+
     cmd = [sys.executable, str(REPO_ROOT / "bench" / "run_bench.py"), "--bench", args.bench]
     proc = subprocess.run(cmd, cwd=str(REPO_ROOT), capture_output=True, text=True)
     if args.json:
@@ -413,9 +427,14 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     mcp_path = REPO_ROOT / "integrations" / "mcp_server.py"
     add("mcp_stdio_probe", "PASS" if mcp_path.exists() else "FAIL", str(mcp_path.name))
 
-    # 10. Client discovery
-    found = [b for b in ("claude", "cursor", "adb", "python3") if shutil.which(b)]
-    add("client_discovery", "PASS", f"found={found}")
+    # 10. Client discovery & native runtime posture
+    found = [b for b in ("claude", "cursor", "adb", "python3", "python", "node", "cargo") if shutil.which(b)]
+    try:
+        from core.native_bridge import get_runtime_posture
+        posture = get_runtime_posture()
+        add("client_discovery", "PASS", f"found={found} mode={posture.mode} landlock_abi={posture.landlock_abi_version}")
+    except Exception:
+        add("client_discovery", "PASS", f"found={found}")
 
     failed = [r for r in results if r["status"] == "FAIL"]
     out = {"ok": len(failed) == 0, "checks": results}
@@ -466,30 +485,124 @@ def cmd_ui(args: argparse.Namespace) -> int:
 
 
 
-def cmd_agent(args: argparse.Namespace) -> int:
+def build_workspace_agent_loop(
+    workspace: str | os.PathLike,
+    *,
+    provider: str = "auto",
+    dry_run: bool = False,
+    max_steps: int = 16,
+    memory_db: str | Path | None = None,
+):
+    """Build a full Dual-Core HarisAgentLoop wired with AST RepoMap, BM25 memory, & precision tools."""
     from core.agent_loop import HarisAgentLoop, LLMDriver, ToolSpec
-    from integrations.real_hands import WorkspaceFileHand
-    # dry-run must never reach a network provider: force the offline driver.
-    provider = "offline" if args.dry_run else args.provider
-    loop = HarisAgentLoop(driver=LLMDriver(provider))
-    hand = WorkspaceFileHand(args.workspace)
+    from core.agent_runtime_v61 import PersistentBM25Memory
+    from core.repo_map import build_repo_map
+    from integrations.real_hands import WorkspaceCommandHand, WorkspaceFileHand
 
-    def _audit(tool_args: dict) -> tuple[dict, None]:
-        res = hand.audit_repo(str(tool_args.get("rel_dir", ".")))
+    eff_provider = "offline" if dry_run else provider
+    ws_path = Path(workspace).resolve()
+    try:
+        rmap = build_repo_map(ws_path, max_tokens=1200)
+        repo_map_text = rmap.get("repo_map", "")
+    except Exception:
+        repo_map_text = ""
+
+    mem = PersistentBM25Memory(memory_db) if memory_db is not None else None
+    loop = HarisAgentLoop(
+        driver=LLMDriver(eff_provider),
+        memory=mem,
+        repo_map_text=repo_map_text,
+        max_steps=max_steps,
+    )
+    hand = WorkspaceFileHand(ws_path)
+    cmd_hand = WorkspaceCommandHand(ws_path)
+
+    def _wrap_hr(res):
         if not res.ok:
             raise RuntimeError(res.reason)
-        return res.data, None
+        return res.data, res.rollback_handle
 
     loop.register_tool(ToolSpec(
         "audit_repo", "Scan workspace: file/line counts by extension, TODO/FIXME, stack",
-        {"rel_dir": "str"}, _audit, action_type="read",
+        {"rel_dir": "str"}, lambda a: _wrap_hr(hand.audit_repo(str(a.get("rel_dir", ".")))), action_type="read",
     ))
-    res = loop.run(" ".join(args.goal))
+    loop.register_tool(ToolSpec(
+        "repo_map", "Build AST & symbol-ranked structural map of codebase",
+        {"max_tokens": "int", "focus_terms": "list[str]"},
+        lambda a: (build_repo_map(ws_path, max_tokens=int(a.get("max_tokens", 1200)), focus_terms=a.get("focus_terms") or ()), None),
+        action_type="read",
+    ))
+    loop.register_tool(ToolSpec(
+        "list_files", "List workspace files safely",
+        {"rel_dir": "str", "recursive": "bool"},
+        lambda a: _wrap_hr(hand.list_files(str(a.get("rel_dir", ".")), recursive=bool(a.get("recursive", True)))),
+        action_type="read",
+    ))
+    loop.register_tool(ToolSpec(
+        "read_lines", "Read bounded line-numbered file slice (secret-redacted)",
+        {"rel_path": "str", "start_line": "int", "end_line": "int"},
+        lambda a: _wrap_hr(hand.read_lines(str(a["rel_path"]), start_line=int(a.get("start_line", 1)), end_line=int(a.get("end_line", 120)))),
+        action_type="read",
+    ))
+    loop.register_tool(ToolSpec(
+        "search_grep", "Search workspace text/regex with secret redaction",
+        {"pattern": "str", "rel_dir": "str", "glob_filter": "str"},
+        lambda a: _wrap_hr(hand.search_grep(str(a["pattern"]), rel_dir=str(a.get("rel_dir", ".")), glob_filter=str(a.get("glob_filter", "*")))),
+        action_type="read",
+    ))
+    loop.register_tool(ToolSpec(
+        "edit_file_patch", "Surgical atomic patch with SHA-256 rollback",
+        {"rel_path": "str", "old_text": "str", "new_text": "str"},
+        lambda a: _wrap_hr(hand.edit_file_patch(str(a["rel_path"]), str(a["old_text"]), str(a["new_text"]), dry_run=dry_run)),
+        action_type="read" if dry_run else "write",
+    ))
+    loop.register_tool(ToolSpec(
+        "find_duplicates", "Find exact SHA-256 duplicate files",
+        {"rel_dir": "str"},
+        lambda a: _wrap_hr(hand.find_duplicates(str(a.get("rel_dir", ".")))),
+        action_type="read",
+    ))
+    loop.register_tool(ToolSpec(
+        "git_status", "Inspect workspace git status via sandbox runner",
+        {}, lambda a: _wrap_hr(cmd_hand.git_status()), action_type="read",
+    ))
+    loop.register_tool(ToolSpec(
+        "git_log", "Inspect recent git commits via sandbox runner",
+        {"n": "int"}, lambda a: _wrap_hr(cmd_hand.git_log(int(a.get("n", 10)))), action_type="read",
+    ))
+    if mem is not None:
+        loop.register_tool(ToolSpec(
+            "memory_recall", "Recall past episodic lessons from SQLite BM25 memory",
+            {"query": "str", "limit": "int"},
+            lambda a: (mem.recall(str(a.get("query", "")), limit=int(a.get("limit", 5))), None),
+            action_type="read",
+        ))
+    return loop, mem
+
+
+def cmd_agent(args: argparse.Namespace) -> int:
+    mem_db = None if args.dry_run else (_haris_home() / "bm25_memory.sqlite")
+    loop, mem = build_workspace_agent_loop(
+        args.workspace,
+        provider=args.provider,
+        dry_run=args.dry_run,
+        max_steps=getattr(args, "max_steps", 16),
+        memory_db=mem_db,
+    )
+    try:
+        res = loop.run(" ".join(args.goal))
+    finally:
+        if mem is not None:
+            mem.close()
     ok = res.status == "completed"
     payload = {
         "ok": ok,
         "status": res.status,
         "final_answer": res.final_answer,
+        "compacted_count": res.compacted_count,
+        "loop_escalations": res.loop_escalations,
+        "drift_tainted": res.drift_tainted,
+        "injections_quarantined": res.injections_quarantined,
         "steps": [
             {"step": s.step_num, "tool": s.tool_name, "ok": s.ok, "thought": s.thought}
             for s in res.steps
@@ -499,7 +612,7 @@ def cmd_agent(args: argparse.Namespace) -> int:
         print(json.dumps(payload, indent=2, ensure_ascii=False))
     else:
         print(f"Haris Agent [{res.status}]: {res.final_answer}")
-        print(f"Steps executed: {len(res.steps)}")
+        print(f"Steps executed: {len(res.steps)} | Compactions: {res.compacted_count} | DRIFT tainted: {res.drift_tainted}")
     return 0 if ok else 1
 
 
@@ -594,7 +707,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
 
 def cmd_sbom(args: argparse.Namespace) -> int:
     from core.proof_chain import generate_cyclonedx_sbom
-    sbom = generate_cyclonedx_sbom(version="5.0.0", repo_root=args.repo_root)
+    sbom = generate_cyclonedx_sbom(version="6.2.0", repo_root=args.repo_root)
     text = json.dumps(sbom, indent=2, ensure_ascii=False)
     if args.output:
         Path(args.output).write_text(text + "\n", encoding="utf-8")
@@ -710,6 +823,66 @@ def cmd_replay(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_wrap(args: argparse.Namespace) -> int:
+    """Zero-config wrapper for Cursor / Claude Desktop / Claude Code mcp.json."""
+    from integrations.mcp_wrapper import wrap_mcp_config
+    res = wrap_mcp_config(args.mcp_json, mode=args.mode, out_path=args.out)
+    if args.json:
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    else:
+        print(f"Haris ONE wrap ({res['mode']}): wrapped {res['servers_wrapped']} MCP server(s), {len(res['findings'])} security finding(s).")
+        for f in res["findings"]:
+            print(f"  [{f['severity'].upper()}] {f['server']}: {f['issue']}")
+        if args.out:
+            print(f"Wrote wrapped config to: {args.out}")
+    return 0
+
+
+def cmd_mcp_proxy(args: argparse.Namespace) -> int:
+    """Live JSON-RPC 2.0 MCP Security Proxy (`haris mcp-proxy`) with Rug-Pull pinning."""
+    from core.haris_v6 import HarisRuntimeV6
+    from integrations.mcp_proxy_v6 import McpInterceptorProxyV6, StdioUpstreamTransport
+
+    upstream_cmd = list(args.upstream or [])
+    if upstream_cmd and upstream_cmd[0] == "--":
+        upstream_cmd = upstream_cmd[1:]
+    if not upstream_cmd:
+        _emit({"ok": False, "error": "missing_upstream_command"}, as_json=args.json,
+              text="ERROR: provide upstream MCP server command after `--`, e.g.: haris mcp-proxy --mode enforce -- python server.py")
+        return 2
+
+    rt = HarisRuntimeV6(pack=args.pack)
+    transport = StdioUpstreamTransport(upstream_cmd)
+    proxy = McpInterceptorProxyV6(rt, transport, server_name=args.server, mode=args.mode)
+    try:
+        return proxy.serve_stdio()
+    finally:
+        transport.close()
+
+
+def cmd_control_plane(args: argparse.Namespace) -> int:
+    """Launch Haris ONE v6.x Live Loopback Control Plane."""
+    from integrations.control_plane_server import main as cp_main
+    argv = ["--host", args.host, "--port", str(args.port)]
+    if args.pack:
+        argv.extend(["--pack", args.pack])
+    return cp_main(argv)
+
+
+def cmd_map(args: argparse.Namespace) -> int:
+    """Generate an AST & symbol-ranked structural RepoMap for any workspace."""
+    from core.repo_map import build_repo_map
+    res = build_repo_map(args.workspace, max_tokens=args.max_tokens, focus_terms=args.focus or ())
+    _emit(res, as_json=args.json, text=res["repo_map"])
+    return 0
+
+
+def cmd_demo(args: argparse.Namespace) -> int:
+    """Run the Haris ONE interactive Dual-Core Attack-vs-Defense Arena demo."""
+    from examples.viral_arena_demo import run_demo
+    return run_demo(as_json=args.json)
+
+
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Machine-readable JSON output")
@@ -755,7 +928,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ex.set_defaults(func=cmd_explain)
 
     p_b = sub.add_parser("bench", parents=[common], help="Run HarisBench adversarial suite")
-    p_b.add_argument("--bench", choices=["v0", "v1", "v2"], default="v1")
+    p_b.add_argument("--bench", choices=["v0", "v1", "v2", "v6"], default="v1")
     p_b.set_defaults(func=cmd_bench)
 
     p_vr = sub.add_parser("verify-receipt", parents=[common], help="Verify an offline Ed25519 execution receipt")
@@ -790,10 +963,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_st.add_argument("--backend", choices=["auto", "offline", "ollama", "gemini", "openai"], default="auto")
     p_st.set_defaults(func=cmd_studio)
 
-    p_ag = sub.add_parser("agent", parents=[common], help="Run open-ended self-healing ReAct HarisAgentLoop")
+    p_ag = sub.add_parser("agent", parents=[common], help="Run open-ended Dual-Core self-healing HarisAgentLoop")
     p_ag.add_argument("goal", nargs="+", help="Open-ended goal")
     p_ag.add_argument("--workspace", default=".")
-    p_ag.add_argument("--provider", choices=["auto", "offline", "ollama", "gemini", "openai", "anthropic"], default="auto")
+    p_ag.add_argument("--provider", choices=["auto", "offline", "ollama", "gemini", "openai", "anthropic", "gateway"], default="auto")
+    p_ag.add_argument("--max-steps", dest="max_steps", type=int, default=16)
     p_ag.add_argument("--dry-run", action="store_true")
     p_ag.set_defaults(func=cmd_agent)
 
@@ -849,6 +1023,33 @@ def build_parser() -> argparse.ArgumentParser:
     p_rp.add_argument("journal", help="Path to durable journal JSONL file")
     p_rp.add_argument("--run-id", dest="run_id", required=True)
     p_rp.set_defaults(func=cmd_replay)
+
+    p_wr = sub.add_parser("wrap", parents=[common], help="Zero-config wrap Cursor/Claude mcp.json with Haris MCP proxy & SHA-256 pins")
+    p_wr.add_argument("--mcp-json", required=True, help="Path to existing mcp.json config")
+    p_wr.add_argument("--mode", choices=["observe", "enforce"], default="observe", help="Start in observe (dry-run) or enforce mode")
+    p_wr.add_argument("--out", default=None, help="Optional output path for wrapped mcp.json")
+    p_wr.set_defaults(func=cmd_wrap)
+
+    p_mp = sub.add_parser("mcp-proxy", parents=[common], help="Live MCP 2026 JSON-RPC security proxy with Rug-Pull pinning")
+    p_mp.add_argument("--mode", choices=["observe", "enforce"], default="enforce")
+    p_mp.add_argument("--server", default="upstream")
+    p_mp.add_argument("--pin", default=None)
+    p_mp.add_argument("upstream", nargs=argparse.REMAINDER, help="Upstream command after --")
+    p_mp.set_defaults(func=cmd_mcp_proxy)
+
+    p_cp = sub.add_parser("control-plane", parents=[common], help="Launch Haris ONE v6.x Live Loopback Control Plane")
+    p_cp.add_argument("--host", default="127.0.0.1")
+    p_cp.add_argument("--port", type=int, default=8788)
+    p_cp.set_defaults(func=cmd_control_plane)
+
+    p_map = sub.add_parser("map", parents=[common], help="Build AST & symbol-ranked structural RepoMap")
+    p_map.add_argument("--workspace", default=".")
+    p_map.add_argument("--max-tokens", dest="max_tokens", type=int, default=1500)
+    p_map.add_argument("--focus", nargs="*", default=None)
+    p_map.set_defaults(func=cmd_map)
+
+    p_dm = sub.add_parser("demo", parents=[common], help="Run the live Dual-Core Attack-vs-Defense Arena demo")
+    p_dm.set_defaults(func=cmd_demo)
 
     return p
 

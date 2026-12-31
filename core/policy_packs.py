@@ -120,3 +120,39 @@ def apply_pack(pack: str | None, action: dict, actor: str,
     narrowed = apply_to_decision(verdict, result["effect"])
     return narrowed, {"pack": pack, "effect": result["effect"],
                       "matched": result["matched"]}
+
+
+_KNOWN_POLICY_KEYS = frozenset({
+    "name", "version", "mode", "allowed_domains", "denied_domains",
+    "allowed_paths", "denied_paths", "allow_loopback_dev", "fail_closed",
+    "require_approval_for", "never_list", "max_steps", "max_files_touched",
+    "max_cost_usd", "secrets", "mcp_pin_mode",
+})
+
+
+def validate_policy_dict(data: dict) -> tuple[bool, list[str]]:
+    """Strict policy validator catching typos & allow/deny contradictions loudly."""
+    import difflib
+    errors: list[str] = []
+    if not isinstance(data, dict):
+        return False, ["policy root must be a JSON/YAML object"]
+
+    for key in data.keys():
+        if key not in _KNOWN_POLICY_KEYS:
+            close = difflib.get_close_matches(str(key), sorted(_KNOWN_POLICY_KEYS), n=1, cutoff=0.6)
+            hint = f" (did you mean '{close[0]}'?)" if close else ""
+            errors.append(f"unknown_policy_key:{key}{hint}")
+
+    mode = data.get("mode")
+    if mode is not None and mode not in ("observe", "enforce", "strict"):
+        errors.append(f"invalid_mode:{mode!r} (expected 'observe', 'enforce', or 'strict')")
+
+    # Contradictory allow/deny overlap checks
+    for a_key, d_key in (("allowed_domains", "denied_domains"), ("allowed_paths", "denied_paths")):
+        a_set = {str(x).lower().strip() for x in (data.get(a_key) or ()) if str(x).strip()}
+        d_set = {str(x).lower().strip() for x in (data.get(d_key) or ()) if str(x).strip()}
+        overlap = sorted(a_set & d_set)
+        if overlap:
+            errors.append(f"contradictory_rules:{a_key}_vs_{d_key}:{overlap}")
+
+    return len(errors) == 0, errors

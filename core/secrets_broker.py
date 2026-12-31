@@ -78,3 +78,56 @@ class SecretBroker:
     def fingerprint(value: str) -> str:
         """Safe-to-log identifier for a secret (never the value)."""
         return hashlib.sha256(value.encode()).hexdigest()[:12]
+
+
+class DomainSecretInjector:
+    """Egress-boundary secret injector (agents only ever hold {{HARIS_SECRET:NAME}}).
+
+    Prevents prompt-injection secret exfiltration: real API keys never enter agent
+    memory or env vars. Placeholders are resolved ONLY if the target URL's host
+    matches that secret's exact allowed_domains set and uses HTTPS (or explicit loopback).
+    """
+
+    _PLACEHOLDER_RE = __import__("re").compile(r"\{\{HARIS_SECRET:([A-Z0-9_]{1,64})\}\}")
+
+    def __init__(self, secrets_policy: dict[str, dict[str, object]]) -> None:
+        # secrets_policy: {"OPENAI_API_KEY": {"value": "sk-...", "allowed_domains": ["api.openai.com"]}}
+        self._policy: dict[str, tuple[str, frozenset[str]]] = {}
+        for name, cfg in secrets_policy.items():
+            val = str(cfg.get("value", ""))
+            domains = frozenset(str(d).lower().strip() for d in (cfg.get("allowed_domains") or ()) if str(d).strip())
+            if not val or not domains:
+                raise BrokerError(f"secret {name!r} must define non-empty value and allowed_domains")
+            self._policy[name] = (val, domains)
+
+    def inject_headers(self, url: str, headers: dict[str, str], *, allow_loopback_http: bool = False) -> dict[str, str]:
+        from urllib.parse import urlparse
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").lower()
+        scheme = (parsed.scheme or "").lower()
+        is_loopback = host in ("127.0.0.1", "localhost", "::1")
+        if scheme != "https" and not (allow_loopback_http and scheme == "http" and is_loopback):
+            raise BrokerError(f"secret_injection_refused_insecure_scheme:{scheme}")
+        if not host:
+            raise BrokerError("secret_injection_refused_missing_host")
+
+        resolved: dict[str, str] = {}
+        for k, v in headers.items():
+            def _sub(match):
+                sname = match.group(1)
+                entry = self._policy.get(sname)
+                if entry is None:
+                    raise BrokerError(f"unknown_secret_placeholder:{sname}")
+                secret_val, allowed = entry
+                if host not in allowed:
+                    raise BrokerError(f"secret_domain_mismatch:{sname}->{host}")
+                return secret_val
+            resolved[k] = self._PLACEHOLDER_RE.sub(_sub, str(v))
+        return resolved
+
+    def redact_output(self, text: str) -> str:
+        out = str(text)
+        for secret_val, _ in self._policy.values():
+            if secret_val and secret_val in out:
+                out = out.replace(secret_val, "[HARIS_SECRET_REDACTED]")
+        return out

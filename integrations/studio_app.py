@@ -325,6 +325,17 @@ def make_studio_server(
             self.end_headers()
             self.wfile.write(raw)
 
+        def _drain_body(self) -> None:
+            raw_cl = (self.headers.get("Content-Length") or "0").strip()
+            if raw_cl.isascii() and raw_cl.isdigit():
+                cl = min(int(raw_cl, 10), MAX_BODY_BYTES)
+                if cl > 0:
+                    try:
+                        self.rfile.read(cl)
+                    except OSError:
+                        pass
+            self.close_connection = True
+
         def _read_json(self) -> dict | None:
             raw_cl = (self.headers.get("Content-Length") or "0").strip()
             if not raw_cl.isascii() or not raw_cl.isdigit():
@@ -370,12 +381,15 @@ def make_studio_server(
 
         def do_POST(self) -> None:
             if not _is_valid_loopback_host(self.headers.get("Host")):
+                self._drain_body()
                 self._send_json(403, {"ok": False, "reason": "invalid_host_header"})
                 return
             if not _is_valid_loopback_origin(self.headers.get("Origin")):
+                self._drain_body()
                 self._send_json(403, {"ok": False, "reason": "invalid_origin_header"})
                 return
             if not _check_key(self.headers.get("X-Haris-Operator-Key")):
+                self._drain_body()
                 self._send_json(403, {"ok": False, "reason": "invalid_or_missing_operator_key"})
                 return
             body = self._read_json()

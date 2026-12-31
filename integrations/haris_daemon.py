@@ -97,6 +97,8 @@ def make_handler(state: HarisDaemonState):
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Cache-Control", "no-store")
+            if code >= 400:
+                self.send_header("Connection", "close")
             self.end_headers()
             self.wfile.write(raw)
 
@@ -107,8 +109,16 @@ def make_handler(state: HarisDaemonState):
             try:
                 length = int(cl)
             except ValueError:
+                self.close_connection = True
                 return None, "invalid_content_length", 400
             if length < 0 or length > MAX_BODY_BYTES:
+                # Drain bounded excess (<= 256 KiB) so Windows TCP does not RST before client reads 413.
+                if 0 < length <= 4 * MAX_BODY_BYTES:
+                    try:
+                        self.rfile.read(length)
+                    except OSError:
+                        pass
+                self.close_connection = True
                 return None, "payload_too_large", 413
             if length == 0:
                 return {}, None, 200

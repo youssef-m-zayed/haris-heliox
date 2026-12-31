@@ -14,6 +14,12 @@ from .brain import ExecutionPlan, HarisBrain, HistoryStore, TaskResult
 from .recipes import list_recipes, match_recipe
 from .agent_loop import AgentLoopResult, HarisAgentLoop, LLMDriver, ToolSpec
 from .agent_memory import AgentMemoryStore, SkillCompiler
+from .agent_runtime_v61 import ContextCompactor, LoopGuard, PersistentBM25Memory, RunBudget
+from .durable_replay import DurableJournal, DurableRunner
+from .haris_v6 import GovernedStepOutcome, HarisRuntimeV6
+from .llm_gateway import HarisLlmGateway
+from .model_router import CascadingModelRouter
+from .repo_map import build_repo_map
 from .scheduler import HarisScheduler, ScheduledJob
 from .swarm import HarisSwarm, SwarmSummary, SwarmTask
 
@@ -40,6 +46,9 @@ __all__ = [
     "HarisBrain", "HistoryStore", "TaskResult", "list_recipes", "match_recipe",
     "AgentLoopResult", "HarisAgentLoop", "LLMDriver", "ToolSpec",
     "AgentMemoryStore", "SkillCompiler", "HarisScheduler", "ScheduledJob",
+    "ContextCompactor", "LoopGuard", "PersistentBM25Memory", "RunBudget",
+    "DurableJournal", "DurableRunner", "GovernedStepOutcome", "HarisRuntimeV6",
+    "HarisLlmGateway", "CascadingModelRouter", "build_repo_map",
     "HarisSwarm", "SwarmSummary", "SwarmTask",
     "Gate", "HarisSandboxRunner", "HumanGateway",
     "HarisOrchestrator", "INTENTS", "IntentResult", "RedactionReport",

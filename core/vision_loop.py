@@ -128,8 +128,11 @@ class NeverWindowGuard:
     @staticmethod
     def is_blocked(window_title: str = "", process_name: str = "", window_class: str = "") -> tuple[bool, str]:
         combined = normalize(f"{window_title} {process_name} {window_class}")
+        compact = re.sub(r"[\s_\-\.\u200b-\u200f\ufeff]+", "", combined)
         for tok in _NEVER_WINDOW_TOKENS:
-            if normalize(tok) in combined:
+            ntok = normalize(tok)
+            ctok = re.sub(r"[\s_\-\.\u200b-\u200f\ufeff]+", "", ntok)
+            if ntok in combined or (len(ctok) >= 4 and ctok in compact):
                 return True, f"never_list_window_blocked:{tok}"
         return False, "ok"
 

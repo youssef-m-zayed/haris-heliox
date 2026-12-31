@@ -314,8 +314,20 @@ def make_console_server(
             self.end_headers()
             self.wfile.write(raw)
 
+        def _drain_body(self) -> None:
+            raw_cl = (self.headers.get("Content-Length") or "0").strip()
+            if raw_cl.isascii() and raw_cl.isdigit():
+                cl = min(int(raw_cl, 10), MAX_BODY_BYTES)
+                if cl > 0:
+                    try:
+                        self.rfile.read(cl)
+                    except OSError:
+                        pass
+            self.close_connection = True
+
         def _check_host(self) -> bool:
             if not _is_valid_loopback_host_header(self.headers.get("Host")):
+                self._drain_body()
                 self._send_json(403, {"ok": False, "verdict": "blocked", "reason": "invalid_host_header"})
                 return False
             # Muse court (v0.7.0): Host check alone does not stop a
@@ -329,6 +341,7 @@ def make_console_server(
                 except ValueError:
                     o_host = ""
                 if o_host not in LOOPBACK_HOSTS:
+                    self._drain_body()
                     self._send_json(403, {"ok": False, "verdict": "blocked", "reason": "invalid_origin_header"})
                     return False
             return True

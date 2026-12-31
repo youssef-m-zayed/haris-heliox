@@ -504,6 +504,133 @@ class WorkspaceFileHand:
 # 2. WebExtractHand (Per-Hop SSRF + DNS Private-IP Guard + Clean HTML Extractor)
 # ---------------------------------------------------------------------------
 
+
+    def read_lines(
+        self,
+        rel_path: str,
+        *,
+        start_line: int = 1,
+        end_line: int = 200,
+    ) -> HandResult:
+        """Line-numbered bounded reader so agents never blow context on huge files."""
+        if start_line < 1 or end_line < start_line or (end_line - start_line) > 1000:
+            return HandResult(False, "workspace_fs", "read_lines", "invalid_line_range")
+        try:
+            target = (self.root / rel_path).resolve(strict=True)
+            target.relative_to(self.root)
+        except Exception:
+            return HandResult(False, "workspace_fs", "read_lines", "path_outside_workspace_or_missing")
+        if target.is_symlink() or not target.is_file():
+            return HandResult(False, "workspace_fs", "read_lines", "not_a_regular_file")
+        try:
+            raw_lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError as exc:
+            return HandResult(False, "workspace_fs", "read_lines", f"read_error:{exc}")
+        total = len(raw_lines)
+        chunk = raw_lines[start_line - 1 : end_line]
+        numbered = [f"{idx}: {line}" for idx, line in enumerate(chunk, start=start_line)]
+        redacted, rcount = _redact_data({"lines": numbered, "total_lines": total, "path": rel_path}, redact_pii=getattr(self, "redact_pii", False))
+        return HandResult(True, "workspace_fs", "read_lines", "completed", data=redacted, redaction_count=rcount)
+
+    def search_grep(
+        self,
+        pattern: str,
+        rel_dir: str = ".",
+        *,
+        glob_filter: str = "*",
+        max_matches: int = 100,
+        case_insensitive: bool = False,
+        literal: bool = False,
+    ) -> HandResult:
+        """Workspace-scoped grep respecting ignored dirs and redacting secrets."""
+        import fnmatch
+        if not pattern or len(pattern) > 256:
+            return HandResult(False, "workspace_fs", "search_grep", "invalid_pattern_length")
+        try:
+            base = self._resolve_dir(rel_dir)
+        except Exception as exc:
+            return HandResult(False, "workspace_fs", "search_grep", f"invalid_dir:{exc}")
+        flags = re.IGNORECASE if case_insensitive else 0
+        try:
+            rx = re.compile(re.escape(pattern) if literal else pattern, flags)
+        except re.error as exc:
+            return HandResult(False, "workspace_fs", "search_grep", f"invalid_regex:{exc}")
+        files, truncated_walk = self._walk_safe_files(base, recursive=True)
+        matches: list[dict[str, Any]] = []
+        cap = max(1, min(int(max_matches), 500))
+        for fpath in files:
+            if glob_filter != "*" and not fnmatch.fnmatch(fpath.name, glob_filter):
+                continue
+            try:
+                if fpath.stat().st_size > 2_000_000:
+                    continue
+                lines = fpath.read_text(encoding="utf-8", errors="ignore").splitlines()
+            except OSError:
+                continue
+            rel = str(fpath.relative_to(self.root)).replace("\\", "/")
+            for idx, line in enumerate(lines, start=1):
+                if rx.search(line):
+                    matches.append({"file": rel, "line": idx, "text": line[:240]})
+                    if len(matches) >= cap:
+                        break
+            if len(matches) >= cap:
+                break
+        redacted, rcount = _redact_data(
+            {"matches": matches, "count": len(matches), "truncated": len(matches) >= cap or truncated_walk},
+            redact_pii=getattr(self, "redact_pii", False),
+        )
+        return HandResult(True, "workspace_fs", "search_grep", "completed", data=redacted, redaction_count=rcount)
+
+    def edit_file_patch(
+        self,
+        rel_path: str,
+        old_text: str,
+        new_text: str,
+        *,
+        expected_count: int = 1,
+        dry_run: bool = False,
+    ) -> HandResult:
+        """Surgical atomic search-and-replace backed by SHA-256 ReversibleFS rollback."""
+        if not old_text:
+            return HandResult(False, "workspace_fs", "edit_file_patch", "empty_old_text")
+        try:
+            target = (self.root / rel_path).resolve(strict=True)
+            target.relative_to(self.root)
+        except Exception:
+            return HandResult(False, "workspace_fs", "edit_file_patch", "path_outside_workspace_or_missing")
+        if target.is_symlink() or not target.is_file():
+            return HandResult(False, "workspace_fs", "edit_file_patch", "not_a_regular_file")
+        content = target.read_text(encoding="utf-8")
+        actual = content.count(old_text)
+        if actual != expected_count:
+            return HandResult(
+                False,
+                "workspace_fs",
+                "edit_file_patch",
+                f"patch_match_count_mismatch:expected={expected_count},actual={actual}",
+                data={"expected": expected_count, "actual": actual},
+            )
+        updated = content.replace(old_text, new_text, expected_count)
+        if dry_run:
+            return HandResult(
+                True,
+                "workspace_fs",
+                "edit_file_patch",
+                "dry_run_ok",
+                data={"path": rel_path, "replacements": expected_count, "bytes_before": len(content), "bytes_after": len(updated)},
+            )
+        action = {"op": "write", "path": rel_path, "content": updated}
+        rep, handle = self.fs.execute(action)
+        return HandResult(
+            True,
+            "workspace_fs",
+            "edit_file_patch",
+            "completed",
+            data={"path": rel_path, "replacements": expected_count, "bytes_before": len(content), "bytes_after": len(updated), "sha256_after": getattr(rep, "sha256_after", None)},
+            rollback_handle=handle,
+        )
+
+
 class _HarisSafeRedirectHandler(urllib.request.HTTPRedirectHandler):
     def __init__(self, guard: HarisBrowserGuard, *, max_redirects: int = 5):
         super().__init__()
