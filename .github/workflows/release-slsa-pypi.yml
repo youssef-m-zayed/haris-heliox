@@ -26,7 +26,9 @@ jobs:
           python3 -m pip install --upgrade build
           python3 -m build
       - name: Generate CycloneDX SBOM
-        run: python3 cli/haris_cli.py sbom --repo-root . -o dist/haris-one-sbom.cdx.json
+        run: |
+          mkdir -p sbom
+          python3 cli/haris_cli.py sbom --repo-root . -o sbom/haris-one-sbom.cdx.json
       - name: Attest Build Provenance (SLSA)
         uses: actions/attest-build-provenance@c074443f1aee8d4aeeae555aebba3282517141b2 # v2.2.3
         with:
