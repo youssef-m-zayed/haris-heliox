@@ -1,0 +1,8 @@
+[package]
+name = "haris-core"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Haris ONE v6 hybrid-core spike: never-list decision kernel in Rust (zero dependencies). NOT yet wired into the Python product."
+
+[dependencies]

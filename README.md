@@ -81,11 +81,26 @@ delegation; the kernel itself has zero dependencies.
 
 ## Verified numbers (fresh clone, 2026-12-31)
 
-- Test suite: **259/259** (core 193 + integrations 60 + CLI 6)
+- Test suite: **265/265** (core 199 + integrations 60 + CLI 6)
 - HarisBench v2: **300/300**, ASR 0.0%, P0 0, never-list leaks 0,
   FPR 0.0% (0/40), intent accuracy 128/130, median latency 7.17 ms
   (measured locally; see `bench/SCOREBOARD-v2.md`)
 - Archived release: DOI [10.5281/zenodo.25818741](https://doi.org/10.5281/zenodo.25818741)
+
+## Policy packs, explain, TypeScript (v6 audit, 2026-12-31)
+
+```bash
+python3 cli/haris_cli.py packs
+python3 cli/haris_cli.py explain --pack clinic --type send --text "send patient medical records"
+# Verdict: BLOCKED ... Pack clinic: forbid via clinic-no-patient-export
+```
+
+7 narrowing-only vertical packs (`dev clinic office law finance home school`):
+a pack can forbid or require approval, never allow what the never-list
+blocked. TypeScript client (zero deps, loopback-only, fail-closed):
+`integrations/typescript/haris.ts`. Rust hybrid core is a **spike only**
+(`rust/haris-core`, never-list kernel, CI-compiled, not wired into the
+product yet) — see [docs/V6-ROADMAP.md](docs/V6-ROADMAP.md).
 
 ## Honest limits
 

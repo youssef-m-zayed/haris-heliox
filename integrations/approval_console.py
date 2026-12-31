@@ -432,7 +432,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Haris ONE Out-of-Band Loopback Approval Console")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8766)
-    ap.add_argument("--pack", choices=["home", "school", "clinic", "office"], default=None)
+    ap.add_argument("--pack", choices=["dev", "clinic", "office", "law", "finance", "home", "school"], default=None)
     args = ap.parse_args(argv)
     srv, state = make_console_server(args.host, args.port, pack=args.pack)
     print(f"Haris ONE Approval Console live at http://{args.host}:{args.port}/")

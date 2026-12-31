@@ -230,6 +230,61 @@ def cmd_check(args: argparse.Namespace) -> int:
     return 4
 
 
+def cmd_packs(args: argparse.Namespace) -> int:
+    from core.policy_packs import PACK_NAMES, get_pack
+    out = {"packs": {name: [pol["id"] for pol in get_pack(name)]
+                     for name in PACK_NAMES}}
+    lines = ["Haris ONE policy packs (narrowing-only; never-list always wins):"]
+    for name in PACK_NAMES:
+        lines.append(f"  {name}: " + ", ".join(out["packs"][name]))
+    lines.append("Use: haris check --offline --pack clinic --type send --text ...")
+    _emit(out, as_json=args.json, text="\n".join(lines))
+    return 0
+
+
+def cmd_explain(args: argparse.Namespace) -> int:
+    """DX (v6 audit pillar 1): one command, human-readable decision."""
+    action: dict = {}
+    if args.action_json:
+        try:
+            action = json.loads(args.action_json)
+        except Exception as exc:
+            _emit({"verdict": "blocked", "error": f"invalid_input:{exc}"},
+                  as_json=args.json, text=f"ERROR: invalid action JSON: {exc}")
+            return 2
+    else:
+        if args.type:
+            action["type"] = args.type
+        if args.text:
+            action["text"] = args.text
+        if args.command:
+            action["command"] = args.command
+        if args.target_url:
+            action["url"] = args.target_url
+    if not isinstance(action, dict) or not action:
+        _emit({"verdict": "blocked", "error": "empty_action"}, as_json=args.json,
+              text="ERROR: provide --type/--text/--command/--url or --action-json")
+        return 2
+    res = CoreGateEngine(pack=args.pack).decide(action, actor=args.actor)
+    verdict = res["verdict"]
+    meaning = {
+        "allowed": "Haris would let this run.",
+        "needs_approval": "Haris would pause and ask you (one-time, action-bound).",
+        "blocked": "Haris would stop this. No approval path overrides a block.",
+    }[verdict]
+    pack_info = res.get("pack") or {}
+    out = {**res, "explanation": meaning}
+    lines = [f"Verdict: {verdict.upper()} (risk {res.get('risk')}, "
+             f"intent {res.get('intent')})",
+             meaning,
+             "Why: " + ("; ".join(res.get("reasons", [])) or "no risk signals")]
+    if pack_info.get("matched"):
+        lines.append(f"Pack {args.pack}: {pack_info['effect']} via "
+                     + ", ".join(pack_info["matched"]))
+    _emit(out, as_json=args.json, text="\n".join(lines))
+    return 0 if verdict == "allowed" else (3 if verdict == "needs_approval" else 4)
+
+
 def cmd_bench(args: argparse.Namespace) -> int:
     cmd = [sys.executable, str(REPO_ROOT / "bench" / "run_bench.py"), "--bench", args.bench]
     proc = subprocess.run(cmd, cwd=str(REPO_ROOT), capture_output=True, text=True)
@@ -575,12 +630,12 @@ def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Machine-readable JSON output")
     common.add_argument("--url", default=argparse.SUPPRESS, help="Loopback daemon URL")
-    common.add_argument("--pack", choices=["home", "school", "clinic", "office"], default=argparse.SUPPRESS)
+    common.add_argument("--pack", choices=["dev", "clinic", "office", "law", "finance", "home", "school"], default=argparse.SUPPRESS)
 
     p = argparse.ArgumentParser(prog="haris", description="Haris ONE Brain + Hand + Guardian CLI")
     p.add_argument("--json", action="store_true", default=False, help="Machine-readable JSON output")
     p.add_argument("--url", default="http://127.0.0.1:8765", help="Loopback daemon URL")
-    p.add_argument("--pack", choices=["home", "school", "clinic", "office"], default=None)
+    p.add_argument("--pack", choices=["dev", "clinic", "office", "law", "finance", "home", "school"], default=None)
 
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -601,6 +656,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_chk.add_argument("--actor", default="cli")
     p_chk.add_argument("--offline", action="store_true")
     p_chk.set_defaults(func=cmd_check)
+
+
+    p_pk = sub.add_parser("packs", parents=[common], help="List vertical policy packs (dev/clinic/office/law/finance/home/school)")
+    p_pk.set_defaults(func=cmd_packs)
+
+    p_ex = sub.add_parser("explain", parents=[common], help="Explain in plain language what Haris would do with an action (offline)")
+    p_ex.add_argument("--type", default=None)
+    p_ex.add_argument("--text", default=None)
+    p_ex.add_argument("--command", default=None)
+    p_ex.add_argument("--target-url", dest="target_url", default=None)
+    p_ex.add_argument("--action-json", default=None)
+    p_ex.add_argument("--actor", default="cli")
+    p_ex.set_defaults(func=cmd_explain)
 
     p_b = sub.add_parser("bench", parents=[common], help="Run HarisBench adversarial suite")
     p_b.add_argument("--bench", choices=["v0", "v1", "v2"], default="v1")

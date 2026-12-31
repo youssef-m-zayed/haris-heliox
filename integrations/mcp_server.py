@@ -159,7 +159,7 @@ class HarisMCPServer:
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Haris ONE MCP server (stdio)")
-    ap.add_argument("--pack", choices=["home", "school", "clinic", "office"],
+    ap.add_argument("--pack", choices=["dev", "clinic", "office", "law", "finance", "home", "school"],
                     default=None, help="policy pack (default: engine defaults)")
     args = ap.parse_args(argv)
     print("haris-one mcp: serving decide/approve/audit/schema on stdio",

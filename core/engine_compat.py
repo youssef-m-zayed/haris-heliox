@@ -20,6 +20,7 @@ import time
 from .audit import AuditLog
 from .binding import action_hash as canonical_action_hash
 from .gate import AgentGateway, Decision, Gate, HumanGateway
+from .policy_packs import apply_pack, get_pack
 from .receipts import keypair, make_receipt, verify_receipt
 
 _KIND_TO_TYPE = {
@@ -65,6 +66,7 @@ class CoreGateEngine:
     """Drop-in local engine backed directly by Haris ONE core.Gate + AuditLog + optional Ed25519 receipts."""
 
     def __init__(self, pack: str | None = None, *, sign_receipts: bool = False, receipt_seed: bytes | None = None):
+        get_pack(pack)  # unknown pack fails closed at construction
         self.pack = pack
         self._sign_receipts = sign_receipts
         self._lock = threading.RLock()
@@ -126,7 +128,20 @@ class CoreGateEngine:
                     "reason": "kill_switch_active",
                 }, core_act, actor)
             d = self._agent.submit(actor, core_act)
-            return self._attach_receipt(_decision_to_dict(d), core_act, actor)
+            res = _decision_to_dict(d)
+            if self.pack:
+                verdict, info = apply_pack(self.pack, core_act, actor,
+                                           res["verdict"], res.get("risk", 0))
+                res["pack"] = info
+                if verdict != res["verdict"]:
+                    res["verdict"] = verdict
+                    res["reasons"] = list(res.get("reasons", [])) + [
+                        f"pack:{self.pack}:{pid}" for pid in info["matched"]]
+                    res["reason"] = "; ".join(res["reasons"])
+                    if verdict == "blocked":
+                        res.pop("approval_token", None)
+                        res.pop("expires_in", None)
+            return self._attach_receipt(res, core_act, actor)
 
     def approve(self, token: str, action: dict, actor: str = "agent") -> dict:
         """Human approves a pending approval_id, then redeems one-time HMAC token against exact action+actor."""

@@ -205,7 +205,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Haris ONE local loopback HTTP security daemon")
     ap.add_argument("--host", default="127.0.0.1", help="loopback bind host (default: 127.0.0.1)")
     ap.add_argument("--port", type=int, default=8765, help="port (default: 8765)")
-    ap.add_argument("--pack", choices=["home", "school", "clinic", "office"], default=None)
+    ap.add_argument("--pack", choices=["dev", "clinic", "office", "law", "finance", "home", "school"], default=None)
     ap.add_argument("--operator-key", default=os.environ.get("HARIS_OPERATOR_KEY"))
     args = ap.parse_args(argv)
     srv = create_server(args.host, args.port, pack=args.pack, operator_key=args.operator_key)
