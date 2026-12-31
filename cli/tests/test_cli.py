@@ -65,6 +65,21 @@ class TestHarisCLI(unittest.TestCase):
             self.assertEqual(c_bad, 1, o_bad)
             self.assertFalse(json.loads(o_bad)["valid"])
 
+    def test_agent_dry_run_readme_command(self):
+        # Regression: README quickstart #3 crashed with
+        # TypeError: HarisAgentLoop.__init__() got an unexpected keyword
+        # argument 'workspace_root' (fresh-clone test 2026-12-31).
+        code, out = self._run([
+            "agent", "scan workspace and summarize python files",
+            "--dry-run", "--json",
+        ])
+        self.assertEqual(code, 0, out)
+        data = json.loads(out)
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["status"], "completed")
+        self.assertGreaterEqual(len(data["steps"]), 1, out)
+        self.assertEqual(data["steps"][0]["tool"], "audit_repo")
+
     def test_up_refuses_non_loopback(self):
         code, out = self._run(["up", "--host", "0.0.0.0", "--json"])
         self.assertEqual(code, 2)

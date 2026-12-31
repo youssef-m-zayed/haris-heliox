@@ -381,7 +381,7 @@ def cmd_do(args: argparse.Namespace) -> int:
     res = brain.run(goal, dry_run=args.dry_run)
     d = res.to_dict()
     lines = [
-        f"Haris ONE v1.0 | status={d['status']} | backend={d['planner_backend']} | elapsed={d['elapsed_ms']} ms",
+        f"Haris ONE v5.0.0 | status={d['status']} | backend={d['planner_backend']} | elapsed={d['elapsed_ms']} ms",
         *[f"  [{s['verdict'].upper()}] {s['human_summary']} ({s['hand']}:{s['op']})" for s in d["steps"]],
     ]
     if d["artifacts"]:
@@ -412,15 +412,31 @@ def cmd_ui(args: argparse.Namespace) -> int:
 
 
 def cmd_agent(args: argparse.Namespace) -> int:
-    from core.agent_loop import HarisAgentLoop
-    loop = HarisAgentLoop(workspace_root=args.workspace, provider=args.provider)
-    res = loop.run(" ".join(args.goal), dry_run=bool(args.dry_run))
+    from core.agent_loop import HarisAgentLoop, LLMDriver, ToolSpec
+    from integrations.real_hands import WorkspaceFileHand
+    # dry-run must never reach a network provider: force the offline driver.
+    provider = "offline" if args.dry_run else args.provider
+    loop = HarisAgentLoop(driver=LLMDriver(provider))
+    hand = WorkspaceFileHand(args.workspace)
+
+    def _audit(tool_args: dict) -> tuple[dict, None]:
+        res = hand.audit_repo(str(tool_args.get("rel_dir", ".")))
+        if not res.ok:
+            raise RuntimeError(res.reason)
+        return res.data, None
+
+    loop.register_tool(ToolSpec(
+        "audit_repo", "Scan workspace: file/line counts by extension, TODO/FIXME, stack",
+        {"rel_dir": "str"}, _audit, action_type="read",
+    ))
+    res = loop.run(" ".join(args.goal))
+    ok = res.status == "completed"
     payload = {
-        "ok": res.ok,
+        "ok": ok,
         "status": res.status,
         "final_answer": res.final_answer,
         "steps": [
-            {"step": s.step_index, "tool": s.tool_name, "ok": s.ok, "thought": s.thought}
+            {"step": s.step_num, "tool": s.tool_name, "ok": s.ok, "thought": s.thought}
             for s in res.steps
         ],
     }
@@ -429,7 +445,7 @@ def cmd_agent(args: argparse.Namespace) -> int:
     else:
         print(f"Haris Agent [{res.status}]: {res.final_answer}")
         print(f"Steps executed: {len(res.steps)}")
-    return 0 if res.ok else 1
+    return 0 if ok else 1
 
 
 def cmd_swarm(args: argparse.Namespace) -> int:

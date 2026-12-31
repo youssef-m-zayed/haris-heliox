@@ -242,7 +242,7 @@ class LLMDriver:
         names = {t["name"] for t in tools}
         done_tools = {h["tool"] for h in history}
         g = goal.lower()
-        if ("audit_repo" in names) and ("audit_repo" not in done_tools) and any(k in g for k in ("audit", "repo", "code", "todo", "مشروع", "كود")):
+        if ("audit_repo" in names) and ("audit_repo" not in done_tools) and any(k in g for k in ("audit", "repo", "code", "todo", "scan", "summarize", "summary", "python", "workspace", "files", "مشروع", "كود", "لخص", "افحص")):
             return {"thought": "Inspect codebase first", "action": "audit_repo", "args": {"rel_dir": "."}}
         if ("find_duplicates" in names) and ("find_duplicates" not in done_tools) and any(k in g for k in ("dup", "duplicate", "مكرر")):
             return {"thought": "Scan for SHA-256 duplicates", "action": "find_duplicates", "args": {"rel_dir": "."}}
