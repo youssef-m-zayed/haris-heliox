@@ -1014,6 +1014,9 @@ class PhoneControlHand:
         from core.vision_loop import NeverWindowGuard
         if not query or len(query) > 120:
             return HandResult(False, "phone", "tap_text", "invalid_query")
+        q_blocked, q_reason = NeverWindowGuard.is_blocked(query, query)
+        if q_blocked:
+            return HandResult(False, "phone", "tap_text", q_reason)
         tree_res = self.dump_ui_tree()
         if not tree_res.ok:
             return tree_res

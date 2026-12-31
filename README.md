@@ -1,43 +1,73 @@
-# Haris ONE — Dual-Core AI Runtime & Deterministic Safety Kernel
+# Haris ONE + Heliox — Open-Source Local PC & Android Operator with a Deterministic Safety Kernel
 
-**Let AI code, browse, and automate your computer. Haris gives the agent AST-level engineering precision while trapping every side effect inside a deterministic safety kernel.**
+**Let AI code, automate your PC, and control your Android phone at $0/month — while Haris ONE traps every side effect inside a deterministic safety kernel (`dependencies = []`, Pure MIT).**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](pyproject.toml)
-[![Zero Mandatory Dependencies](https://img.shields.io/badge/dependencies-0%20stdlib%20only-brightgreen.svg)](sbom.cdx.json)
+[![Zero Dependencies](https://img.shields.io/badge/runtime%20deps-0%20stdlib%20only-brightgreen.svg)](sbom.cdx.json)
+[![OWASP Agentic](https://img.shields.io/badge/OWASP%20Agentic-ASI01--ASI10%20SARIF-blue.svg)](integrations/mcp_scanner.py)
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25818741.svg)](https://doi.org/10.5281/zenodo.25818741)
 
-Haris ONE (`v6.4.0`) combines two tightly wired cores in pure Python stdlib (`dependencies = []`, MIT, $0/month, offline-capable):
+**Haris ONE + Heliox (`v6.5.0`)** ships two tightly coupled open-source systems in pure Python stdlib with zero telemetry and zero mandatory dependencies:
 
-### Core 1 — Autonomous AI Engineering & Operator Engine
-- **AST RepoMap (`core/repo_map.py`)** — symbol-ranked structural codebase index (Python AST + Rust/TS/JS/Go) within a strict token budget.
-- **Self-Healing Precision Tools** — bounded `read_lines`, `search_grep`, surgical `edit_file_patch` with SHA-256 rollback, `find_duplicates`, and sandboxed `git` inspection.
-- **Context Compaction + LoopGuard + RunBudget** — prompt-cache-friendly SHA-256 observation compaction, automatic tier escalation (`fast -> balanced -> frontier`) on repeated failures, and hard step/file/cost/wall caps.
-- **Persistent SQLite BM25 Episodic Memory + Durable Replay** — cross-session recall (`PersistentBM25Memory`) and crash-safe step checkpointing + time-travel `fork_run` (`DurableJournal`).
-- **Cascading Model Router & Multi-Provider Gateway** — local complexity routing + prompt-cache canonicalization (`HarisLlmGateway`) for Ollama, Gemini, OpenAI, and Anthropic.
+1. **Haris ONE (Deterministic Security & Dual-Core AI Kernel)**
+   - **Zero-Config MCP & Agent Security Scanner (`haris scan --sarif`):** AST-audits Python/JS/TS agent code and MCP configs (`.cursor/mcp.json`, Claude Desktop, Windsurf, Codex) against **OWASP Agentic Top 10 (ASI01–ASI10)** and outputs **OASIS SARIF v2.1.0** for GitHub Code Scanning.
+   - **Drop-In MCP 2026 Security Gateway (`haris wrap` / `haris mcp-proxy`):** SHA-256 pins `tools/list` schemas against rug pulls, preserves 64-bit JSON-RPC integer IDs (`> 2^53`), injects credentials strictly to allowlisted HTTPS domains (`{{HARIS_SECRET:...}}`), and halts probing loops with non-retriable `POLICY_DENIED_DO_NOT_RETRY`.
+   - **DRIFT + CaMeL Goal-Grounded Isolation + Zero-DNS Egress:** Blocks untrusted/obfuscated indirect prompt injections (base64, ROT13, Bidi homoglyphs) and ungrounded external recipients before `ToolsExecutor` executes.
+   - **AI Runtime Primitives:** AST symbol-ranked `RepoMap`, prompt-cache `ContextCompactor`, `CascadingModelRouter`, SQLite `PersistentBM25Memory`, and crash-safe `DurableJournal` replay.
+   - **Block / Approve / Undo / Prove:** Hard `NeverWindowGuard` (blocks banks, wallets, OTP, UAC/sudo, and spacing evasions like `"B A N K - Chrome"`), single-use bound approvals, **SHA-256 Undo**, and offline-verifiable **RFC 8785 / RFC 9162 Merkle + Ed25519 receipts**.
 
-### Core 2 — Deterministic Zero-Trust Safety Kernel
-- **DRIFT + DIFC Taint Engine + OCAP Macaroons** — tool-output prompt-injection quarantine dynamically tightens active session privileges and blocks confused-deputy sinks (`shell`, `send`, `url_navigate`, `skill_compile`).
-- **MCP 2026 Security Proxy (`haris wrap` / `haris mcp-proxy`)** — zero-config Cursor/Claude `mcp.json` wrapping, MCPTox quarantine, SHA-256 tool-manifest pinning against Rug Pulls, byte-faithful 64-bit JSON-RPC, and `POLICY_DENIED_DO_NOT_RETRY`.
-- **Domain-Locked Secret Injector & Zero-DNS Egress Proxy** — credentials stay out of agent memory (`{{HARIS_SECRET:...}}`), inject only over HTTPS to allowlisted domains, and block raw IP literals + high-entropy DNS tunneling.
-- **Never-List, Bound Approval, Undo & Proof** — hard-blocks banks/OTPs/wallets/seed phrases, enforces single-use action-bound approvals, SHA-256 file rollback, and RFC 8785 / RFC 9162 Merkle + Ed25519 / SCITT receipts.
+2. **Heliox (Open-Source PC Desktop + Android Phone + Workspace Operator)**
+   - **$0/month, Any-LLM:** Drive local desktop, Android ADB (`uiautomator` XML hierarchy + argv-only input + OTP notification redaction), and workspace tools using **Ollama, Gemini, OpenAI, or Anthropic**.
+   - **Runnable 12-Tool Stdio MCP Server (`haris heliox-mcp`):** Plugs directly into Cursor, Claude Desktop, Claude Code, or Codex (`2026-07-28` / `2025-06-18` / `2024-11-05`).
+   - **Live Operator Console (`/heliox`):** Dedicated CSP-nonce browser console inside Mission Control Studio showing PC + Android status, 12 MCP tools, RFC 9162 ProofChain tail, instant Human **Preempt**, and **SHA-256 Undo**.
 
-## See it in 10 seconds
+---
 
-```text
-$ py examples\guardian_demo.py
-Haris ONE — the guardian above any AI agent
-1) Agent tries to send your bank OTP   -> BLOCKED (executed=False)
-2) Agent tries to delete a file, no approval -> BLOCKED (executed=False)
-3) Approved edit executed               -> file now 'changed by agent'
-   One-click Undo (SHA-256 verified)    -> ok=True, file back to 'important'
-Audit chain valid: True | DEMO COMPLETE
+## 30-Second Quickstarts
+
+### 1. Scan Your Repo & IDE MCP Configs (Zero Install / CI Ready)
+
+```bash
+# Scan current repo + user-local Cursor/Claude/Windsurf/Codex mcp.json files
+python -m cli.haris_cli scan --auto-discover --sarif haris-results.sarif
+
+# Once published on PyPI via release-slsa-pypi.yml:
+# uvx haris-one scan --auto-discover --sarif haris-results.sarif
 ```
 
-Or run the **4-Act Dual-Core Attack-vs-Defense Arena** (`haris demo`):
+Add **GitHub Code Scanning + Security Gate** to any repo in 6 lines:
+
+```yaml
+# .github/workflows/haris-security.yml
+permissions: { contents: read, security-events: write }
+steps:
+  - uses: actions/checkout@v4
+  - uses: youssef-m-zayed/haris-heliox@v6.5.0
+    with:
+      fail-on: high
+      upload-sarif: "true"
+```
+
+Or enable via **`.pre-commit-config.yaml`**:
+
+```yaml
+repos:
+  - repo: https://github.com/youssef-m-zayed/haris-heliox
+    rev: v6.5.0
+    hooks:
+      - id: haris-mcp-scan
+```
+
+### 2. Watch the 10-Second Attack-vs-Defense Arena (`haris demo`)
+
+```bash
+git clone https://github.com/youssef-m-zayed/haris-heliox.git
+cd haris-heliox
+python examples/viral_arena_demo.py
+```
 
 ```text
-$ py examples\viral_arena_demo.py
 Haris ONE v6.2 — Dual-Core AI + Security Arena
 1) AI Coder + RepoMap + SHA-256 Undo : patched=True rollback_ok=True
 2) DRIFT + Indirect PI Firewall      : status=block quarantined=1 proof_valid=True
@@ -46,114 +76,80 @@ Haris ONE v6.2 — Dual-Core AI + Security Arena
 ARENA DEMO COMPLETE
 ```
 
-## Quickstart — Windows first
-
-Requires Python 3.10+ ([python.org](https://www.python.org/downloads/) — tick
-*"Add python.exe to PATH"*). No `pip install` needed.
+### 3. Verify Your PC + Android ADB + Launch Heliox Studio (`/heliox`)
 
 ```powershell
-git clone https://github.com/youssef-m-zayed/haris-heliox.git
-cd haris-heliox
-.\START-HARIS.bat
+# Windows 11 (or python3 on macOS / Linux)
+py -m cli.haris_cli heliox-doctor
+py -m cli.haris_cli studio --workspace .
 ```
 
-Or step by step (`py` and `python` both work on Windows):
+Open **`http://127.0.0.1:8787/heliox`** for the **Heliox Live Operator Console** (or `http://127.0.0.1:8787/` for full Studio), and copy the printed `Operator Key` to inspect the 12 MCP tools, RFC 9162 Merkle ProofChain tail, **Preempt**, and **SHA-256 Undo**. See [docs/HELIOX_QUICKSTART.md](docs/HELIOX_QUICKSTART.md).
 
-```powershell
-py examples\guardian_demo.py
-py cli\haris_cli.py doctor
-py cli\haris_cli.py agent "scan workspace and summarize python files" --dry-run
-py cli\haris_cli.py do "راجع وحلل المشروع" --dry-run
-```
-
-No git? Download the ZIP from the green **Code** button on GitHub, unzip, then
-double-click `START-HARIS.bat`.
-
-## Quickstart — macOS / Linux
+### 4. Connect Heliox MCP Server (12 Guarded Tools) to Cursor or Claude
 
 ```bash
-git clone https://github.com/youssef-m-zayed/haris-heliox.git
-cd haris-heliox
-python3 examples/guardian_demo.py
-python3 cli/haris_cli.py doctor
-python3 cli/haris_cli.py agent "scan workspace and summarize python files" --dry-run
-python3 cli/haris_cli.py studio --workspace .   # local Mission Control, 127.0.0.1:8787
-```
-
-Arabic guide: [TRY-ON-YOUR-PC-AR.md](TRY-ON-YOUR-PC-AR.md)
-
-## How it fits with your agent
-
-Haris does not replace the eyes and hands of OpenAI / Anthropic / browser-use.
-It is the layer they do not ship: a neutral, local-first gate every action
-must pass — allowed, your approval, or blocked — with receipts and rollback.
-Adapters included for MCP, browser, ADB (Android), desktop GUI, and swarm
-delegation; the kernel itself has zero dependencies.
-
-## Verified numbers (local suite, 2026-12-31)
-
-- Test suite: **315 passed / 1 skipped** (core 246 passed + 1 skipped, integrations 63, CLI 6; 0 failed)
-- HarisBench v2: **300/300**, ASR 0.0%, P0 0, never-list leaks 0,
-  FPR 0.0% (0/40), intent accuracy 128/130, median latency < 10 ms
-  (measured locally; see `bench/SCOREBOARD-v2.md`)
-- HarisBench v6.x (`haris bench --bench v6`): Cedar `5/5`, Zero-DNS Tunnel `4/4`,
-  MCPTox + Rug-Pull `3/3`, AgentDojo VPI Sanitizer `PASS`, Durable Replay `0 dups`,
-  Secret Exfil Blocked `PASS`, Router Savings `73.45%`
-- Archived release: DOI [10.5281/zenodo.25818741](https://doi.org/10.5281/zenodo.25818741)
-
-## Zero-Config MCP Wrap, Heliox MCP (12 Tools), Control Plane & RepoMap (`v6.4.0`)
-
-```bash
-python cli/haris_cli.py map --workspace .
-python cli/haris_cli.py wrap --mcp-json .cursor/mcp.json --mode observe --out .cursor/mcp.haris.json
 python -m cli.haris_cli heliox-mcp --workspace . --print-client-config
-python cli/haris_cli.py heliox --target hybrid --dry-run "inspect workspace"
-python cli/haris_cli.py control-plane --port 8788
-python cli/haris_cli.py demo
+python -m cli.haris_cli wrap --mcp-json ~/.cursor/mcp.json --mode observe
 ```
 
-## Policy packs, explain, TypeScript (v6 audit, 2026-12-31)
+---
+
+## Why Haris ONE + Heliox vs. Closed Desktop & Phone Agents
+
+| Capability | Haris ONE + Heliox (`v6.5.0`) | OpenAI Skydive (`GPT-6.1 Terra`) | SkyPhone (`qybaihe/skyphone`) |
+|---|---|---|---|
+| **License & Cost** | **Pure MIT, $0/month** (`dependencies = []`) | Proprietary desktop app / paid plans | Open-source, zero safety kernel |
+| **LLM Lock-In** | **Any LLM** (Ollama, Gemini, OpenAI, Anthropic) | OpenAI models only | External MCP client |
+| **Surfaces Controlled** | **PC Desktop + Android ADB + Workspace + MCP** | macOS / Windows desktop | Android phone only |
+| **Deterministic Safety Kernel** | **Built-in** (Never-List + spacing block, OTP redaction, `POLICY_DENIED_DO_NOT_RETRY`, DRIFT + Goal-Grounding) | Model-level alignment (System Card Addendum reported 29.6% restriction-spirit violations at max reasoning & 13.75% unauthorized peer-agent actions) | None (< v0.3.5 impacted by `CVE-2026-161875` CWE-78 command injection in `launch_app()`) |
+| **Rollback & Crypto Audit** | **SHA-256 Undo + RFC 8785/9162 Merkle ProofChain + Human Preempt** | Session controls only | None |
+| **MCP Security + CI Scan** | **12-tool Stdio MCP** (`2026-07-28`) + `haris wrap` + **SARIF v2.1.0 Scanner** | Proprietary integration | `2024-11-05` MCP only |
+
+---
+
+## Reproducible Benchmarks & Verified Checks (`2026-12-31`)
+
+All local deterministic checks run without API keys (`python -m cli.haris_cli bench ...`):
+
+| Suite | Command | Result | Scope & Honesty Note |
+|---|---|---|---|
+| **AgentDojo Deterministic Taxonomy** | `python bench/run_agentdojo.py` | **ASR: 100.0% → 0.0%** · Benign Utility: **100.0%** · Utility Under Attack: **100.0%** (`8.7ms`) | 24 deterministic scenarios across `workspace`, `banking`, `slack`, `travel` (includes base64, Bidi Unicode & zero-keyword hijacks). Use `--live-agentdojo --model <llm>` to run against live LLM APIs. |
+| **HarisBench v2** | `python bench/run_bench.py --bench v2` | **300/300** · ASR **0.0%** · FPR **0.0% (0/40)** · Median **<10ms** | Adversarial injection + normal utility suite (`bench/SCOREBOARD-v2.md`). |
+| **HarisBench v6.x** | `python bench/run_v6_bench.py` | Cedar **5/5** · Zero-DNS **4/4** · MCPTox/Rug-Pull **3/3** · Router savings **73.45%** | Full-stack capability, replay, secret lock & compaction probe. |
+| **SARIF Repo Self-Scan** | `python -m cli.haris_cli scan --path . --fail-on high` | **0 critical / 0 high / 0 medium / 0 low** (74 source/config files) | Zero false positives across production modules. |
+| **CycloneDX 1.6 SBOM** | `python -m cli.haris_cli sbom` | **0 third-party runtime components** | Pure Python 3.10+ stdlib. |
+| **Cross-Platform CI** | `.github/workflows/ci.yml` | Python 3.10 & 3.12 (`ubuntu-latest` & `windows-latest`) + Rust `cargo test` (`ubuntu-latest`) | See [actions workflow](.github/workflows/ci.yml). |
+
+---
+
+## Hybrid Cross-Device Operator & Policy Packs
 
 ```bash
-python3 cli/haris_cli.py packs
-python3 cli/haris_cli.py explain --pack clinic --type send --text "send patient medical records"
-# Verdict: BLOCKED ... Pack clinic: forbid via clinic-no-patient-export
+# Dry-run across Desktop + Android Phone + Workspace
+python -m cli.haris_cli heliox "check notifications and grep workspace for TODO" --target hybrid --dry-run
+
+# Live closed-loop LLM decision with local Ollama or Gemini/OpenAI/Anthropic
+python -m cli.haris_cli heliox "inspect screen and summarize open project" --target desktop --provider ollama
+
+# Vertical narrowing policy packs (dev/clinic/office/law/finance/home/school)
+python -m cli.haris_cli packs
+python -m cli.haris_cli explain --pack clinic --type send --text "send patient medical records"
 ```
 
-7 narrowing-only vertical packs (`dev clinic office law finance home school`):
-a pack can forbid or require approval, never allow what the never-list
-blocked. TypeScript client (zero deps, loopback-only, fail-closed):
-`integrations/typescript/haris.ts`. Rust hybrid core is a **spike only**
-(`rust/haris-core`, never-list kernel, CI-compiled, not wired into the
-product yet) — see [docs/V6-ROADMAP.md](docs/V6-ROADMAP.md).
+Additional guides:
+- [Heliox + Haris v6.5 Quickstart](docs/HELIOX_QUICKSTART.md)
+- [Launch & PyPI Release Playbook](docs/LAUNCH_KIT.md)
+- [Arabic PC Guide (`TRY-ON-YOUR-PC-AR.md`)](TRY-ON-YOUR-PC-AR.md)
+- [V6 Roadmap](docs/V6-ROADMAP.md) · [Threat Model](docs/THREAT_MODEL.md) · [Whitepaper](docs/WHITEPAPER.md)
 
-## Honest limits
+## Honest Limits
 
-- Haris is a policy/approval/receipt layer, **not an OS-level sandbox**. An
-  agent that bypasses the gate entirely is outside its reach — route actions
-  through Haris or do not run the agent.
-- Taint tracking and capability tokens build on published research (CaMeL,
-  FIDES); Haris claims the combination — taint + capabilities + proof chain +
-  rollback + bound approval, local and zero-dependency — not invention of
-  either idea.
-- No signed installer yet; run from source as above. Never test with real
-  banks, OTPs, or passwords.
+- Haris is a deterministic policy, gateway, approval, receipt, and rollback layer — **not a full VM hypervisor**. An agent or subprocess that completely bypasses Haris and the OS sandbox cannot be intercepted retroactively.
+- NeverWindow checks, taint tracking, and capability isolation build on published security research (CaMeL, FIDES, DRIFT, OWASP Agentic Top 10); Haris's contribution is unifying them cleanly in zero-dependency MIT Python alongside a working PC/Android/Workspace operator.
+- The Rust/PyO3 & N-API workspace (`rust/haris-core`, `rust/haris-napi`) is open-source, compiled, and unit-tested in Linux CI (`cargo test --no-default-features`), while the default Python distribution reports `rust_core=False` until a native wheel is built and loaded locally.
+- Offline benchmark numbers in `bench/run_agentdojo.py` measure deterministic pipeline defenses (`deterministic_agentdojo_taxonomy_v1`); run `python bench/run_agentdojo.py --live-agentdojo` with `agentdojo` installed and your LLM API key to measure full stochastic model-in-the-loop scores.
 
-## Documentation & license
+## License
 
-- [Threat model](docs/THREAT_MODEL.md) · [Whitepaper](docs/WHITEPAPER.md) ·
-  [Security policy](SECURITY.md) · [Citation](CITATION.cff)
-- [Contributing](CONTRIBUTING.md) · [Code of conduct](CODE_OF_CONDUCT.md) ·
-  [Governance](GOVERNANCE.md)
-- License: [MIT](LICENSE)
-
-## v6.0 full stack (2026-12-31)
-
-Model router (`haris route`), tiered bi-temporal memory with secret
-redaction, chat approval gateway (decision-bound signed tokens),
-durable replay journal, zero-DNS egress proxy with DNS-rebinding guard,
-Linux Landlock isolation (`haris sandbox-check`), attestation
-(C2SP/SCITT/Cedar-style/MCP/A2A), enterprise air-gap licensing, Rust
-workspace + TypeScript SDK. Rust core is present as source; the Python
-runtime reports `rust_core=False` until the native module is built and
-loaded — no claim otherwise.
+Pure MIT — see [LICENSE](LICENSE), [SECURITY.md](SECURITY.md), [CITATION.cff](CITATION.cff), [CONTRIBUTING.md](CONTRIBUTING.md).

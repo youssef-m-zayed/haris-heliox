@@ -1,0 +1,108 @@
+name: "Haris ONE Agent & MCP Security Scan"
+description: "Zero-dependency scanner for MCP configs (mcp.json), prompt/tool poisoning, secrets, and unsandboxed agent sinks with OASIS SARIF v2.1.0 output."
+author: "Youssef Zayed"
+
+branding:
+  icon: "shield"
+  color: "green"
+
+inputs:
+  path:
+    description: "Workspace file or directory to scan"
+    required: false
+    default: "."
+  fail-on:
+    description: "Minimum severity to fail the workflow: none | low | medium | high | critical"
+    required: false
+    default: "high"
+  sarif-file:
+    description: "Output path for the OASIS SARIF v2.1.0 report"
+    required: false
+    default: "haris-results.sarif"
+  upload-sarif:
+    description: "Upload SARIF report to GitHub Code Scanning (requires security-events: write)"
+    required: false
+    default: "false"
+  include-tests:
+    description: "Include test/benchmark fixture directories in the scan"
+    required: false
+    default: "false"
+
+outputs:
+  sarif-file:
+    description: "Path to generated SARIF v2.1.0 report"
+    value: ${{ steps.scan.outputs.sarif-file }}
+  findings-count:
+    description: "Total findings detected"
+    value: ${{ steps.scan.outputs.findings-count }}
+  critical-count:
+    description: "Number of critical findings"
+    value: ${{ steps.scan.outputs.critical-count }}
+  high-count:
+    description: "Number of high findings"
+    value: ${{ steps.scan.outputs.high-count }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Python 3.12
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+
+    - name: Run Haris ONE Security Scan (SARIF v2.1.0)
+      id: scan
+      shell: bash
+      env:
+        HARIS_ACTION_PATH: ${{ github.action_path }}
+        SCAN_PATH: ${{ inputs.path }}
+        SCAN_FAIL_ON: ${{ inputs.fail-on }}
+        SCAN_SARIF_FILE: ${{ inputs.sarif-file }}
+        SCAN_INCLUDE_TESTS: ${{ inputs.include-tests }}
+      run: |
+        set +e
+        INCLUDE_FLAG=""
+        if [ "${SCAN_INCLUDE_TESTS}" = "true" ]; then
+          INCLUDE_FLAG="--include-tests"
+        fi
+        if [ "${OSTYPE:-}" = "msys" ] || [ "${OSTYPE:-}" = "cygwin" ] || [ "${OS:-}" = "Windows_NT" ]; then
+          export PYTHONPATH="${HARIS_ACTION_PATH}${PYTHONPATH:+;${PYTHONPATH}}"
+        else
+          export PYTHONPATH="${HARIS_ACTION_PATH}${PYTHONPATH:+:${PYTHONPATH}}"
+        fi
+        python -m cli.haris_cli scan \
+          --path "${SCAN_PATH}" \
+          --fail-on "${SCAN_FAIL_ON}" \
+          --sarif "${SCAN_SARIF_FILE}" \
+          ${INCLUDE_FLAG} \
+          --json > haris-scan-summary.json
+        SCAN_EXIT=$?
+        python - <<'PY'
+        import json, os
+        data = json.load(open("haris-scan-summary.json", encoding="utf-8"))
+        counts = data.get("severity_counts", {})
+        out_path = os.environ["GITHUB_OUTPUT"]
+        with open(out_path, "a", encoding="utf-8") as fh:
+            fh.write(f"sarif-file={os.environ['SCAN_SARIF_FILE']}\n")
+            fh.write(f"findings-count={data.get('findings_count', 0)}\n")
+            fh.write(f"critical-count={counts.get('critical', 0)}\n")
+            fh.write(f"high-count={counts.get('high', 0)}\n")
+        PY
+        echo "scan_exit=${SCAN_EXIT}" >> "$GITHUB_OUTPUT"
+        exit 0
+
+    - name: Upload SARIF to GitHub Code Scanning
+      if: ${{ inputs.upload-sarif == 'true' }}
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: ${{ inputs.sarif-file }}
+
+    - name: Enforce severity gate
+      shell: bash
+      env:
+        SCAN_EXIT: ${{ steps.scan.outputs.scan_exit }}
+      run: |
+        if [ "${SCAN_EXIT}" != "0" ]; then
+          cat haris-scan-summary.json
+          exit "${SCAN_EXIT}"
+        fi

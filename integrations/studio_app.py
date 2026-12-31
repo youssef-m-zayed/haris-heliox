@@ -26,12 +26,15 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+import tempfile
+
 from core.agent_memory import SkillCompiler  # noqa: E402
 from core.brain import HarisBrain  # noqa: E402
-from core.proof_chain import generate_cyclonedx_sbom, strict_json_loads  # noqa: E402
+from core.proof_chain import ProofChain, generate_cyclonedx_sbom, strict_json_loads, verify_chain  # noqa: E402
 from core.recipes import list_recipes  # noqa: E402
 from core.scheduler import HarisScheduler  # noqa: E402
 from core.swarm import HarisSwarm, SwarmTask  # noqa: E402
+from integrations.heliox_studio_ui import HELIOX_CONSOLE_HTML  # noqa: E402
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 MAX_BODY_BYTES = 65_536
@@ -88,6 +91,7 @@ _STUDIO_HTML = """<!doctype html>
       </div>
     </div>
     <div class="row">
+      <a href="/heliox" class="shield" style="text-decoration:none;">🚀 مشغّل Heliox (PC + Android)</a>
       <span class="shield">🛡 Haris Guard + RFC 9162 ProofChain</span>
       <input id="opkey" class="key" type="password" placeholder="Operator Key (مطلوب للتنفيذ)" />
     </div>
@@ -287,7 +291,9 @@ def make_studio_server(
         raise ValueError(f"Refusing non-loopback bind host '{host}'")
     brain = HarisBrain(workspace_root=workspace_root, backend=backend)
     swarm = HarisSwarm(max_workers=4)
-    heliox_state = {"preempted": False, "last_status": "idle", "version": "6.4.0"}
+    heliox_state = {"preempted": False, "last_status": "idle", "version": "6.5.0", "proof_count": 0}
+    heliox_proof_path = Path(tempfile.gettempdir()) / f"haris_heliox_studio_{secrets.token_hex(6)}.jsonl"
+    heliox_proof = ProofChain(heliox_proof_path)
     compiler = SkillCompiler()
     scheduler = HarisScheduler(lambda g: brain.run(g, dry_run=True).to_dict())
     op_key = (operator_key or os.environ.get("HARIS_OPERATOR_KEY") or secrets.token_hex(24)).strip()
@@ -311,9 +317,9 @@ def make_studio_server(
             self.end_headers()
             self.wfile.write(raw)
 
-        def _send_html(self) -> None:
+        def _send_html(self, html_template: str = _STUDIO_HTML) -> None:
             nonce = secrets.token_urlsafe(16)
-            raw = _STUDIO_HTML.replace("__CSP_NONCE__", nonce).encode("utf-8")
+            raw = html_template.replace("__CSP_NONCE__", nonce).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header(
@@ -357,12 +363,15 @@ def make_studio_server(
                 return
             path = urllib.parse.urlsplit(self.path).path
             if path == "/":
-                self._send_html()
+                self._send_html(_STUDIO_HTML)
+                return
+            if path == "/heliox":
+                self._send_html(HELIOX_CONSOLE_HTML)
                 return
             if path == "/api/recipes":
                 self._send_json(200, {"recipes": list_recipes()})
                 return
-            if path in ("/api/history", "/api/skills", "/api/schedule", "/api/sbom", "/api/heliox/status", "/api/heliox/mcp-tools"):
+            if path in ("/api/history", "/api/skills", "/api/schedule", "/api/sbom", "/api/heliox/status", "/api/heliox/mcp-tools", "/api/heliox/proof-tail"):
                 if not _check_key(self.headers.get("X-Haris-Operator-Key")):
                     self._send_json(403, {"ok": False, "reason": "invalid_or_missing_operator_key"})
                     return
@@ -376,7 +385,7 @@ def make_studio_server(
                     self._send_json(200, {"jobs": scheduler.list_jobs()})
                     return
                 if path == "/api/sbom":
-                    self._send_json(200, generate_cyclonedx_sbom(version="6.4.0", repo_root=ROOT))
+                    self._send_json(200, generate_cyclonedx_sbom(version="6.5.0", repo_root=ROOT))
                     return
                 if path == "/api/heliox/status":
                     from core.os_isolation import probe_os_sandbox
@@ -390,6 +399,24 @@ def make_studio_server(
                 if path == "/api/heliox/mcp-tools":
                     from integrations.heliox_mcp_server import build_heliox_mcp_tool_specs
                     self._send_json(200, {"ok": True, "tools": build_heliox_mcp_tool_specs()})
+                    return
+                if path == "/api/heliox/proof-tail":
+                    records = []
+                    if heliox_proof_path.exists():
+                        lines = [ln for ln in heliox_proof_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+                        for ln in lines[-20:]:
+                            try:
+                                records.append(json.loads(ln))
+                            except Exception:
+                                pass
+                    rep = verify_chain(heliox_proof_path) if heliox_proof_path.exists() and records else None
+                    self._send_json(200, {
+                        "ok": True,
+                        "valid": True if rep is None else bool(rep.ok),
+                        "count": len(records),
+                        "merkle_root": None if rep is None else rep.merkle_root,
+                        "records": records,
+                    })
                     return
             self._send_json(404, {"error": "not_found"})
 
@@ -450,7 +477,61 @@ def make_studio_server(
             if path == "/api/heliox/preempt":
                 heliox_state["preempted"] = bool(body.get("preempted", True))
                 heliox_state["last_status"] = "human_preempted" if heliox_state["preempted"] else "resumed"
-                self._send_json(200, {"ok": True, "heliox": dict(heliox_state)})
+                rec = heliox_proof.append(
+                    event_type="heliox_preempt" if heliox_state["preempted"] else "heliox_resume",
+                    actor_kind="human",
+                    actor_id="studio_operator",
+                    intent=heliox_state["last_status"],
+                    verdict="allow",
+                    outcome_status="executed",
+                )
+                heliox_state["proof_count"] = int(heliox_state.get("proof_count", 0)) + 1
+                self._send_json(200, {"ok": True, "heliox": dict(heliox_state), "proof_leaf": rec.get("entry_hash")})
+                return
+            if path == "/api/heliox/undo":
+                tid = body.get("task_id")
+                if tid is not None and not isinstance(tid, str):
+                    self._send_json(400, {"ok": False, "reason": "invalid_task_id"})
+                    return
+                res_undo = brain.undo(tid)
+                rec = heliox_proof.append(
+                    event_type="heliox_undo",
+                    actor_kind="human",
+                    actor_id="studio_operator",
+                    intent=f"undo:{tid or 'latest'}",
+                    verdict="allow",
+                    outcome_status="executed" if res_undo.get("ok") else "noop",
+                )
+                heliox_state["proof_count"] = int(heliox_state.get("proof_count", 0)) + 1
+                self._send_json(200, {"ok": True, "undo": res_undo, "proof_leaf": rec.get("entry_hash")})
+                return
+            if path == "/api/heliox/dry-run":
+                q = str(body.get("query") or "").strip()
+                if not q:
+                    self._send_json(400, {"ok": False, "reason": "missing_query"})
+                    return
+                from core.vision_loop import NeverWindowGuard
+                blocked_win, block_reason = NeverWindowGuard.is_blocked(window_title=q, process_name="")
+                verdict = "block" if blocked_win else "allow"
+                rec = heliox_proof.append(
+                    event_type="heliox_dry_run",
+                    actor_kind="agent",
+                    actor_id="heliox_studio",
+                    intent=q[:160],
+                    verdict=verdict,
+                    reason_codes=[block_reason] if blocked_win else [],
+                    outcome_status="blocked" if blocked_win else "dry_run_ok",
+                )
+                heliox_state["proof_count"] = int(heliox_state.get("proof_count", 0)) + 1
+                heliox_state["last_status"] = "blocked_never_window" if blocked_win else "dry_run_ok"
+                self._send_json(200, {
+                    "ok": not blocked_win,
+                    "verdict": verdict,
+                    "blocked_never_window": blocked_win,
+                    "reason": block_reason,
+                    "query": q,
+                    "proof_leaf": rec.get("entry_hash"),
+                })
                 return
             self._send_json(404, {"error": "not_found"})
 

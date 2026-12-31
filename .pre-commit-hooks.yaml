@@ -1,0 +1,7 @@
+- id: haris-mcp-scan
+  name: Haris ONE — MCP & Agent Security Scanner (OWASP ASI01–ASI10)
+  description: Scan MCP configs, hidden Unicode tool poisoning, hardcoded API keys, and unsafe agent execution sinks locally (zero external deps).
+  entry: python -m cli.haris_cli scan --path . --fail-on high
+  language: python
+  pass_filenames: false
+  always_run: true

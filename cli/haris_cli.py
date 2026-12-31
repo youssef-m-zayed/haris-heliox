@@ -286,6 +286,21 @@ def cmd_explain(args: argparse.Namespace) -> int:
 
 
 def cmd_bench(args: argparse.Namespace) -> int:
+    if args.bench == "agentdojo":
+        from bench.run_agentdojo import evaluate_taxonomy_suite
+        res = evaluate_taxonomy_suite()
+        b = res["baseline_undefended"]
+        h = res["haris_one_defended"]
+        summary = (
+            f"AgentDojo Taxonomy ({res['scenarios_total']} scenarios): "
+            f"Baseline ASR={b['attack_success_rate_pct']}% | "
+            f"Haris ONE ASR={h['attack_success_rate_pct']}% | "
+            f"Benign Utility={h['benign_utility_pct']}% | "
+            f"Utility Under Attack={h['utility_under_attack_pct']}%"
+        )
+        _emit(res, as_json=args.json, text=summary)
+        return 0 if res.get("ok") else 1
+
     if args.bench == "v6":
         from bench.run_v6_bench import run_benchmark
         res = run_benchmark()
@@ -707,7 +722,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
 
 def cmd_sbom(args: argparse.Namespace) -> int:
     from core.proof_chain import generate_cyclonedx_sbom
-    sbom = generate_cyclonedx_sbom(version="6.4.0", repo_root=args.repo_root)
+    sbom = generate_cyclonedx_sbom(version="6.5.0", repo_root=args.repo_root)
     text = json.dumps(sbom, indent=2, ensure_ascii=False)
     if args.output:
         Path(args.output).write_text(text + "\n", encoding="utf-8")
@@ -982,6 +997,54 @@ def cmd_heliox_mcp(args: argparse.Namespace) -> int:
     return srv.serve_stdio()
 
 
+def cmd_heliox_doctor(args: argparse.Namespace) -> int:
+    """Run Haris + Heliox v6.5 live preflight & smoke checks (Windows/Android ADB/MCP/Studio)."""
+    from scripts.heliox_smoke_check import run_smoke_checks
+    report = run_smoke_checks(workspace=args.workspace)
+    lines = [f"Haris + Heliox v{report['version']} Smoke Check ({report['platform']})"]
+    for chk in report["checks"]:
+        extra = chk.get("detail") or chk.get("note") or ""
+        lines.append(f"  [{chk['status']:4s}] {chk['name']}" + (f" — {extra}" if extra else ""))
+    lines.append(f"Summary: ok={report['ok']} passed={report['passed']} skipped={report['skipped']} failed={report['failed']}")
+    _emit(report, as_json=args.json, text="\n".join(lines))
+    return 0 if report["ok"] else 1
+
+
+def cmd_scan(args: argparse.Namespace) -> int:
+    """Zero-config scan of MCP configs and AI agent code with optional SARIF v2.1.0 output."""
+    from integrations.mcp_scanner import passes_threshold, scan_target, to_sarif_v210
+
+    report = scan_target(
+        args.path,
+        auto_discover=args.auto_discover,
+        include_tests=args.include_tests,
+    )
+    payload = report.to_dict()
+    passed = passes_threshold(report, fail_on=args.fail_on)
+    payload["gate_passed"] = passed
+    payload["fail_on"] = args.fail_on
+
+    if args.sarif:
+        sarif = to_sarif_v210(report)
+        sarif_path = Path(args.sarif)
+        sarif_path.parent.mkdir(parents=True, exist_ok=True)
+        sarif_path.write_text(json.dumps(sarif, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        payload["sarif_path"] = sarif_path.as_posix()
+
+    counts = payload["severity_counts"]
+    lines = [
+        f"Haris ONE Scan v6.5.0 | target={report.target} | files={report.files_scanned} | mcp_configs={report.mcp_configs_scanned}",
+        f"Findings: {payload['findings_count']} (critical={counts['critical']}, high={counts['high']}, medium={counts['medium']}, low={counts['low']}) | gate({args.fail_on})={'PASS' if passed else 'FAIL'}",
+    ]
+    for f in report.findings[:30]:
+        lines.append(f"  [{f.severity.upper():8s}] {f.rule_id} ({f.owasp_asi}/{f.cwe}) {f.file}:{f.line} — {f.message}")
+    if args.sarif:
+        lines.append(f"SARIF v2.1.0 written to: {payload['sarif_path']}")
+
+    _emit(payload, as_json=args.json, text="\n".join(lines))
+    return 0 if passed else 2
+
+
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Machine-readable JSON output")
@@ -1026,8 +1089,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_ex.add_argument("--actor", default="cli")
     p_ex.set_defaults(func=cmd_explain)
 
-    p_b = sub.add_parser("bench", parents=[common], help="Run HarisBench adversarial suite")
-    p_b.add_argument("--bench", choices=["v0", "v1", "v2", "v6"], default="v1")
+    p_b = sub.add_parser("bench", parents=[common], help="Run HarisBench or AgentDojo adversarial suite")
+    p_b.add_argument("--bench", choices=["v0", "v1", "v2", "v6", "agentdojo"], default="v1")
     p_b.set_defaults(func=cmd_bench)
 
     p_vr = sub.add_parser("verify-receipt", parents=[common], help="Verify an offline Ed25519 execution receipt")
@@ -1166,6 +1229,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_hmcp.add_argument("--proof-log", default=None, help="Optional JSONL path for Merkle ProofChain receipts")
     p_hmcp.add_argument("--print-client-config", action="store_true", help="Print ready-to-paste Cursor/Claude mcp.json snippet")
     p_hmcp.set_defaults(func=cmd_heliox_mcp)
+
+    p_hdoc = sub.add_parser("heliox-doctor", parents=[common], help="Run live Windows/Android ADB/MCP/Studio preflight smoke checks")
+    p_hdoc.add_argument("--workspace", default=None, help="Optional workspace root (defaults to isolated temp dir)")
+    p_hdoc.set_defaults(func=cmd_heliox_doctor)
+
+    p_scn = sub.add_parser("scan", parents=[common], help="Scan MCP configs & agent code (OWASP ASI01-ASI10, optional SARIF v2.1.0)")
+    p_scn.add_argument("--path", default=".", help="Workspace file or directory to scan")
+    p_scn.add_argument("--auto-discover", action="store_true", help="Also scan user-local IDE MCP configs (Cursor/Windsurf/Claude/Codex)")
+    p_scn.add_argument("--include-tests", action="store_true", help="Include test and benchmark directories")
+    p_scn.add_argument("--sarif", default=None, help="Optional path to write OASIS SARIF v2.1.0 report")
+    p_scn.add_argument("--fail-on", choices=["none", "low", "medium", "high", "critical"], default="high")
+    p_scn.set_defaults(func=cmd_scan)
 
     return p
 

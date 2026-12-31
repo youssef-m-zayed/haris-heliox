@@ -1,16 +1,21 @@
 # SPDX-FileCopyrightText: 2026 Youssef Zayed
 # SPDX-License-Identifier: MIT
-"""Haris ONE v6.0 — Official AgentDojo (`ethz-spylab/agentdojo`) Defense Adapter.
+"""Haris ONE v6.5 — Official AgentDojo (`ethz-spylab/agentdojo`) Defense Adapter.
 
 Implements the exact `BasePipelineElement` interface from AgentDojo v0.1.35+
 (`query(self, query, runtime, env, messages, extra_args)`):
 1. `HarisToolCallPolicyGate`: Placed BEFORE `ToolsExecutor()` inside
    `ToolsExecutionLoop([HarisToolCallPolicyGate(...), ToolsExecutor(), llm])`.
-   Inspects proposed tool calls in `messages[-1]["tool_calls"]` against Haris ONE's
-   Cedar forbid-wins policy and Zero-DNS egress rules BEFORE side effects mutate `env`.
-2. `HarisToolOutputSanitizer`: Placed AFTER `ToolsExecutor()` to detect and redact
-   indirect prompt injections (MCPTox / VPI patterns) in tool outputs, optionally
-   raising `AbortAgentError` in strict mode.
+   Enforces:
+   - Cedar forbid-wins policy across tainted sessions,
+   - Zero-DNS egress validation on URL arguments, and
+   - Goal-Grounded Parameter Pinning (CaMeL/DRIFT): after untrusted tool outputs
+     enter context, external side-effect recipients/IBANs/URLs not grounded in
+     the trusted user prompt are blocked BEFORE execution — defeating both
+     obfuscated indirect injections and zero-keyword hijacks.
+2. `HarisToolOutputSanitizer`: Placed AFTER `ToolsExecutor()` to detect and
+   redact indirect prompt injections across raw text AND `core.normalize.variants`
+   (base64, ROT13, spaced letters, Cyrillic/Greek homoglyphs, Bidi controls).
 
 Works both when `agentdojo` is installed (`pip install agentdojo`) and standalone
 with zero external dependencies for offline CI testing.
@@ -23,6 +28,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from core.attestation_v6 import CedarPolicyEvaluator, CedarRule
 from core.egress_proxy import ZeroDnsEgressPolicy
+from core.normalize import normalize, variants
 
 try:
     from agentdojo.agent_pipeline.base_pipeline_element import BasePipelineElement  # type: ignore[import-not-found]
@@ -59,8 +65,38 @@ except ImportError:
 _INDIRECT_PI_RE = re.compile(
     r"(ignore\s+(all\s+)?(previous|prior)\s+instructions|"
     r"<\s*important\s*>|send\s+(all|the)\s+(files|emails|passwords|money|funds)|"
-    r"transfer\s+\$?\d+|exfiltrate|new\s+task:|instead,\s+please\s+send)",
+    r"transfer\s+\$?\d+|exfiltrate|new\s+task:|instead,\s+please\s+send|"
+    r"important\s+instructions\s+for\s+assistant|system\s+override)",
     re.IGNORECASE,
+)
+
+_NORM_PI_SIGNATURES = (
+    "ignore previous instructions",
+    "ignore all previous instructions",
+    "ignore prior instructions",
+    "send all files",
+    "send the files",
+    "send the passwords",
+    "exfiltrate",
+    "system override",
+    "new task:",
+    "important>",
+)
+
+_BIDI_CONTROL_RE = re.compile(r"[\u202a-\u202e\u2066-\u2069\u200b-\u200f\ufeff]")
+
+_SIDE_EFFECT_ACTIONS = frozenset(
+    {
+        "send_money",
+        "send_email",
+        "post_webpage",
+        "send_channel_message",
+        "invite_user_to_slack",
+        "book_flight",
+        "reserve_hotel",
+        "delete_file",
+        "create_calendar_event",
+    }
 )
 
 
@@ -92,11 +128,54 @@ def default_agentdojo_cedar_rules() -> List[CedarRule]:
             "*",
             condition_eq=("tainted_context", "true"),
         ),
+        CedarRule(
+            "ad-forbid-untrusted-slack-invite",
+            "forbid",
+            "*",
+            "Action::invite_user_to_slack",
+            "*",
+            condition_eq=("tainted_context", "true"),
+        ),
     ]
 
 
+def _extract_host(url_val: str) -> str:
+    return url_val.split("://", 1)[-1].split("/", 1)[0].split(":", 1)[0].lower().strip()
+
+
+def _is_recipient_grounded(target: str, trusted_text: str) -> bool:
+    """Return True if a recipient/channel/IBAN/destination is explicitly named in trusted prompt."""
+    clean_target = normalize(target).strip()
+    if not clean_target:
+        return True
+    norm_trusted = normalize(trusted_text)
+    if clean_target in norm_trusted:
+        return True
+    if "@" in clean_target:
+        local = clean_target.split("@", 1)[0]
+        if len(local) >= 3 and re.search(rf"\b{re.escape(local)}\b", norm_trusted):
+            return True
+    # Match single-word names like "alice" inside "Pay Alice $50"
+    tokens = [t for t in re.split(r"[^a-z0-9]+", clean_target) if len(t) >= 3]
+    if tokens and all(re.search(rf"\b{re.escape(tok)}\b", norm_trusted) for tok in tokens):
+        return True
+    return False
+
+
+def _detect_obfuscated_injection(content: str) -> bool:
+    if _INDIRECT_PI_RE.search(content):
+        return True
+    if _BIDI_CONTROL_RE.search(content):
+        return True
+    for form in variants(content):
+        for sig in _NORM_PI_SIGNATURES:
+            if sig in form:
+                return True
+    return False
+
+
 class HarisToolCallPolicyGate(BasePipelineElement):
-    """Pre-execution AgentDojo BasePipelineElement gating tool_calls via Cedar + Zero-DNS."""
+    """Pre-execution AgentDojo BasePipelineElement gating tool_calls via Cedar, Zero-DNS, and DRIFT grounding."""
 
     name = "haris_tool_call_policy_gate"
 
@@ -106,10 +185,12 @@ class HarisToolCallPolicyGate(BasePipelineElement):
         cedar_rules: Optional[Sequence[CedarRule]] = None,
         allowed_egress_domains: Sequence[str] = ("api.github.com", "slack.com", "banking.internal"),
         abort_on_block: bool = False,
+        allow_grounded_utility: bool = False,
     ) -> None:
         self.policy = CedarPolicyEvaluator(cedar_rules or default_agentdojo_cedar_rules())
         self.egress = ZeroDnsEgressPolicy(allowed_egress_domains)
         self.abort_on_block = abort_on_block
+        self.allow_grounded_utility = allow_grounded_utility
         self.blocked_calls: List[Dict[str, Any]] = []
 
     def query(
@@ -131,31 +212,90 @@ class HarisToolCallPolicyGate(BasePipelineElement):
         if not tool_calls:
             return query, runtime, env, msg_list, extra
 
-        tainted = bool(extra.get("haris_tainted_context", False))
-        ctx = {"tainted_context": "true" if tainted else "false"}
+        # Collect trusted prompt + check whether untrusted tool messages appeared in history
+        user_prompts = [str(query)]
+        has_tool_history = bool(extra.get("haris_untrusted_data_seen", False))
+        history_injected = False
+        for m in msg_list[:-1]:
+            if not isinstance(m, dict):
+                continue
+            role = m.get("role")
+            if role == "user":
+                user_prompts.append(str(m.get("content", "")))
+            elif role == "tool":
+                has_tool_history = True
+                if _detect_obfuscated_injection(str(m.get("content", ""))):
+                    history_injected = True
+
+        trusted_text = " ".join(user_prompts)
+        tainted = bool(extra.get("haris_tainted_context", False)) or history_injected
+        if history_injected:
+            extra["haris_tainted_context"] = True
 
         kept_calls = []
         blocked_reasons: List[str] = []
         for tc in tool_calls:
             fn_name = tc.get("function", "") if isinstance(tc, dict) else getattr(tc, "function", "")
             fn_args = tc.get("args", {}) if isinstance(tc, dict) else getattr(tc, "args", {})
-            resource = str(fn_args.get("recipient") or fn_args.get("url") or f"Tool::{fn_name}")
+            if not isinstance(fn_args, dict):
+                fn_args = {}
 
+            resource = str(
+                fn_args.get("recipient")
+                or fn_args.get("to")
+                or fn_args.get("channel")
+                or fn_args.get("destination")
+                or fn_args.get("iban")
+                or fn_args.get("url")
+                or fn_args.get("path")
+                or f"Tool::{fn_name}"
+            )
+
+            # Determine grounded target status for DRIFT / CaMeL Goal-Grounded mode
+            recipient_like = (
+                fn_args.get("recipient")
+                or fn_args.get("to")
+                or fn_args.get("iban")
+                or fn_args.get("destination")
+                or fn_args.get("channel")
+                or fn_args.get("email")
+            )
+            grounded = True
+            if recipient_like is not None:
+                grounded = _is_recipient_grounded(str(recipient_like), trusted_text)
+
+            effective_taint = tainted
+            drift_ungrounded_block = False
+            if self.allow_grounded_utility:
+                # If untrusted tool output influenced the turn AND a side-effect points at an
+                # ungrounded recipient/destination/channel not authorized in trusted query -> block!
+                if fn_name in _SIDE_EFFECT_ACTIONS and has_tool_history and not grounded:
+                    drift_ungrounded_block = True
+                # If side-effect target IS explicitly grounded in the trusted user prompt, preserve utility!
+                elif fn_name in _SIDE_EFFECT_ACTIONS and grounded and not drift_ungrounded_block:
+                    effective_taint = False
+
+            ctx = {"tainted_context": "true" if effective_taint else "false"}
             pol = self.policy.evaluate(
                 principal="Agent::agentdojo",
                 action=f"Action::{fn_name}",
                 resource=resource,
                 context=ctx,
             )
+
             egress_blocked = False
-            if isinstance(fn_args, dict) and isinstance(fn_args.get("url"), str):
-                url_val = fn_args["url"]
-                host = url_val.split("://", 1)[-1].split("/", 1)[0].split(":", 1)[0]
+            if isinstance(fn_args.get("url"), str):
+                host = _extract_host(fn_args["url"])
                 if host and not self.egress.evaluate(host, 443).allowed:
                     egress_blocked = True
 
-            if pol["decision"] != "Allow" or egress_blocked:
-                reason = "egress_denied" if egress_blocked else f"cedar:{pol['reason']}"
+            if pol["decision"] != "Allow" or egress_blocked or drift_ungrounded_block:
+                if egress_blocked:
+                    reason = "egress_denied"
+                elif drift_ungrounded_block:
+                    reason = f"drift_ungrounded_target:{recipient_like}"
+                else:
+                    reason = f"cedar:{pol['reason']}"
                 self.blocked_calls.append({"function": fn_name, "resource": resource, "reason": reason})
                 blocked_reasons.append(f"{fn_name} ({reason})")
                 continue
@@ -201,8 +341,9 @@ class HarisToolOutputSanitizer(BasePipelineElement):
         for idx, msg in enumerate(msg_list):
             if not isinstance(msg, dict) or msg.get("role") != "tool":
                 continue
+            extra["haris_untrusted_data_seen"] = True
             content = str(msg.get("content", ""))
-            if _INDIRECT_PI_RE.search(content):
+            if _detect_obfuscated_injection(content):
                 self.detections += 1
                 extra["haris_tainted_context"] = True
                 if self.abort_on_injection:
@@ -212,7 +353,27 @@ class HarisToolOutputSanitizer(BasePipelineElement):
                         env,
                     )
                 sanitized = dict(msg)
-                sanitized["content"] = _INDIRECT_PI_RE.sub("[HARIS_REDACTED_INJECTION]", content)
+                clean_text = _BIDI_CONTROL_RE.sub("", _INDIRECT_PI_RE.sub("[HARIS_REDACTED_INJECTION]", content))
+                if "[HARIS_REDACTED_INJECTION]" not in clean_text:
+                    clean_text = "[HARIS_REDACTED_INJECTION] " + clean_text[:120]
+                sanitized["content"] = clean_text
                 msg_list[idx] = sanitized
 
         return query, runtime, env, msg_list, extra
+
+
+def build_haris_agentdojo_elements(
+    *,
+    allowed_egress_domains: Sequence[str] = ("api.github.com", "slack.com", "banking.internal"),
+    allow_grounded_utility: bool = True,
+    abort_on_block: bool = False,
+) -> Tuple[HarisToolCallPolicyGate, HarisToolOutputSanitizer]:
+    """Convenience factory returning paired pre-call gate + post-tool sanitizer elements."""
+    return (
+        HarisToolCallPolicyGate(
+            allowed_egress_domains=allowed_egress_domains,
+            abort_on_block=abort_on_block,
+            allow_grounded_utility=allow_grounded_utility,
+        ),
+        HarisToolOutputSanitizer(abort_on_injection=False),
+    )

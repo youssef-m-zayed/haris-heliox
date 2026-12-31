@@ -207,7 +207,7 @@ class HelioxMCPServer:
                 "result": {
                     "protocolVersion": negotiated,
                     "capabilities": {"tools": {"listChanged": False}},
-                    "serverInfo": {"name": "haris-heliox-mcp", "version": "6.4.0"},
+                    "serverInfo": {"name": "haris-heliox-mcp", "version": "6.5.0"},
                 },
             }
 
@@ -328,7 +328,11 @@ class HelioxMCPServer:
             return {"ok": hr.ok, "reason": hr.reason, "data": hr.data}
 
         if name == "heliox_phone_tap_text":
-            hr = self.phone_hand.tap_text(str(args.get("query", "")), exact=bool(args.get("exact", False)))
+            query = str(args.get("query", ""))
+            q_blocked, q_reason = NeverWindowGuard.is_blocked(query, query)
+            if q_blocked:
+                return {"ok": False, "_policy_denied": True, "reason": q_reason}
+            hr = self.phone_hand.tap_text(query, exact=bool(args.get("exact", False)))
             if not hr.ok and "never_list" in hr.reason:
                 return {"ok": False, "_policy_denied": True, "reason": hr.reason}
             return {"ok": hr.ok, "reason": hr.reason, "data": hr.data}

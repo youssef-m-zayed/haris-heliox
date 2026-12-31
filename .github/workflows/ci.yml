@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     name: Tests (Python ${{ matrix.python-version }} on ${{ matrix.os }})
@@ -35,8 +39,28 @@ jobs:
       - name: Run CLI tests
         if: always()
         run: python -m unittest discover -s cli/tests -v
-      - name: Run HarisBench v2 & v6 + Arena Demo
+      - name: Run Benchmarks, SARIF Self-Scan & Heliox Doctor
         run: |
           python bench/run_bench.py --bench v2
           python bench/run_v6_bench.py
+          python bench/run_agentdojo.py
           python examples/viral_arena_demo.py --json
+          python -m cli.haris_cli heliox-doctor --json
+          python -m cli.haris_cli scan --path . --fail-on high --sarif haris-self-scan.sarif
+
+  rust-core:
+    name: Rust Core & N-API Check (ubuntu-latest)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Python 3.12 (for PyO3 build metadata)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Run haris-core Rust unit tests
+        run: cargo test --manifest-path rust/Cargo.toml -p haris-core --no-default-features
+      - name: Type-check workspace crates (PyO3 + napi-rs)
+        run: cargo check --manifest-path rust/Cargo.toml --workspace
