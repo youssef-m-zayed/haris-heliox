@@ -296,22 +296,32 @@ async function runVoiceGoal(goalText) {
   const q = (goalText || $("dry-query").value).trim();
   if (!q) return;
   $("voice-status").textContent = "جاري التنفيذ: " + q;
-  const resp = await fetch("/api/heliox/execute", {
-    method: "POST",
-    headers: hdrs(),
-    body: JSON.stringify({
-      goal: q,
-      surface: $("exec-surface").value,
-      dry_run: $("exec-dry").checked,
-      provider: "auto",
-    }),
-  });
-  const data = await resp.json();
-  $("proof-out").textContent = JSON.stringify(data, null, 2);
-  const msg = data.summary || data.reason || data.status || "تم التنفيذ";
-  $("voice-status").textContent = (data.ok ? "✅ " : "⛔ ") + msg;
-  speakBack(msg, $("voice-lang").value);
-  await refreshAll();
+  try {
+    const resp = await fetch("/api/heliox/execute", {
+      method: "POST",
+      headers: hdrs(),
+      body: JSON.stringify({
+        goal: q,
+        surface: $("exec-surface").value,
+        dry_run: $("exec-dry").checked,
+        provider: "auto",
+      }),
+    });
+    const rawText = await resp.text();
+    let data = {};
+    try { data = JSON.parse(rawText); } catch (_e) { data = { ok: false, reason: "http_" + resp.status, raw: rawText.slice(0, 200) }; }
+    $("proof-out").textContent = JSON.stringify(data, null, 2);
+    if (!resp.ok) {
+      $("voice-status").textContent = "⛔ خطأ سيرفر (" + resp.status + "): " + (data.reason || data.error || "تأكد من إغلاق أي نسخة قديمة على 8787");
+      return;
+    }
+    const msg = data.summary || data.reason || data.status || "تم التنفيذ";
+    $("voice-status").textContent = (data.ok ? "✅ " : "⛔ ") + msg;
+    speakBack(msg, $("voice-lang").value);
+    await refreshAll();
+  } catch (err) {
+    $("voice-status").textContent = "⛔ تعذر الاتصال بالسيرفر: " + String(err);
+  }
 }
 
 $("btn-exec").onclick = () => runVoiceGoal();

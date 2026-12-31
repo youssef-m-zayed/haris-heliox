@@ -688,16 +688,35 @@ def make_studio_server(
 
 def main(argv: list[str] | None = None) -> int:
     import argparse
+    import shutil
+    import subprocess
+    import webbrowser
     ap = argparse.ArgumentParser(description="Haris ONE v7.0 Autonomous Operator Studio")
     ap.add_argument("--workspace", default=".")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8787)
     ap.add_argument("--backend", choices=["auto", "offline", "ollama", "gemini", "openai"], default="auto")
+    ap.add_argument("--open-voice", action="store_true", help="Open Heliox Voice App window automatically")
     args = ap.parse_args(argv)
     srv, _brain, op_key = make_studio_server(args.workspace, args.host, args.port, backend=args.backend)
-    print(f"Haris ONE v7.0 Studio live at http://{args.host}:{args.port}/")
+    actual_port = srv.server_address[1]
+    base_url = f"http://{args.host}:{actual_port}"
+    print(f"Haris ONE v7.0 Studio live at {base_url}/")
+    print(f"Heliox Voice App: {base_url}/heliox")
     print(f"Workspace: {Path(args.workspace).resolve()}")
     print(f"Operator Key: {op_key}")
+    if args.open_voice:
+        voice_url = f"{base_url}/heliox#key={urllib.parse.quote(op_key)}"
+        edge_candidates = [
+            shutil.which("msedge"),
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        ]
+        edge_exe = next((p for p in edge_candidates if p and Path(p).exists()), None)
+        if edge_exe:
+            subprocess.Popen([edge_exe, f"--app={voice_url}"], close_fds=True)
+        else:
+            webbrowser.open(voice_url)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

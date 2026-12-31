@@ -13,6 +13,7 @@ autonomous session governed by Haris ONE:
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 from dataclasses import dataclass, field
@@ -102,9 +103,14 @@ class HelioxLLMDecider:
             endpoints = dict(DEFAULT_TIER_ENDPOINTS)
             if provider in _PROVIDER_DEFAULT_EP:
                 base_ep = _PROVIDER_DEFAULT_EP[provider]
-                chosen_model = model or base_ep.model
+                env_model = None
+                if provider == "ollama":
+                    env_model = os.environ.get("HARIS_OLLAMA_MODEL") or os.environ.get("OLLAMA_MODEL")
+                elif provider == "gemini":
+                    env_model = os.environ.get("HARIS_GEMINI_MODEL")
+                chosen_model = model or env_model or base_ep.model
                 chosen_url = base_ep.url
-                if provider == "gemini" and model:
+                if provider == "gemini" and chosen_model != base_ep.model:
                     chosen_url = f"https://generativelanguage.googleapis.com/v1beta/models/{chosen_model}:generateContent"
                 selected_ep = ProviderEndpoint(base_ep.provider, chosen_model, chosen_url, base_ep.api_key_env)
                 endpoints["fast"] = selected_ep
