@@ -1278,18 +1278,68 @@ class DesktopControlHand:
         "calc": ("calc.exe", "calculator", "الآلة الحاسبة", "الحاسبة"),
         "explorer": ("explorer.exe", "file explorer", "مستكشف الملفات", "الملفات"),
         "code": ("code.cmd", "vscode", "vs code", "visual studio code"),
+        "telegram_app": ("Telegram.exe", "telegram desktop", "تليجرام الجهاز", "تيليجرام الجهاز"),
+        "whatsapp_app": ("WhatsApp.exe", "whatsapp desktop", "واتساب الجهاز"),
+        "photos": ("ms-photos:", "photos", "الصور", "صور", "معرض الصور"),
+        "pictures_folder": ("explorer.exe", "مجلد الصور"),
+    }
+    # Web apps open on THIS computer in the default browser, never routed
+    # to the phone: "افتح الواتس" means WhatsApp here, now.
+    _WEB_APPS = {
+        "whatsapp": ("https://web.whatsapp.com", "whatsapp", "واتساب", "الواتس", "واتس"),
+        "telegram": ("https://web.telegram.org", "telegram", "تيليجرام", "تلجرام"),
+        "youtube": ("https://www.youtube.com", "youtube", "يوتيوب"),
+        "gmail": ("https://mail.google.com", "gmail", "جيميل", "الإيميل", "الايميل"),
+        "github": ("https://github.com", "github", "جيت هب", "جيتهب"),
+        "linkedin": ("https://www.linkedin.com", "linkedin", "لينكدإن", "لينكدان"),
+        "facebook": ("https://www.facebook.com", "facebook", "فيسبوك", "الفيس"),
+        "instagram": ("https://www.instagram.com", "instagram", "انستجرام", "إنستجرام"),
+        "spotify": ("https://open.spotify.com", "spotify", "سبوتيفاي"),
+        "google": ("https://www.google.com", "google", "جوجل", "قوقل"),
+        "gemini": ("https://gemini.google.com", "gemini", "جيمناي", "جيميناي", "جيمني"),
+        "chatgpt": ("https://chatgpt.com", "chatgpt", "شات جي بي تي", "تشات جي بي تي"),
+        "claude": ("https://claude.ai", "claude", "كلود"),
+        "x": ("https://x.com", "twitter", "تويتر", "اكس", "إكس"),
+        "drive": ("https://drive.google.com", "drive", "درايف", "جوجل درايف"),
+        "maps": ("https://maps.google.com", "maps", "خرائط", "الخرايط"),
+        "aistudio": ("https://aistudio.google.com", "ai studio", "استوديو الذكاء"),
     }
 
     def launch_app(self, app: str) -> HandResult:
         """Launch an allowlisted desktop app by name (Arabic or English)."""
         name = str(app or "").strip().lower()
+        for key, aliases in self._WEB_APPS.items():
+            if name == key or any(a in name for a in aliases[1:]):
+                ok_g, reason_g = self._guard_state(window_title=name)
+                if not ok_g:
+                    return HandResult(False, "desktop", "launch_app", reason_g)
+                if os.name != "nt":
+                    return HandResult(False, "desktop", "launch_app", f"desktop_launch_requires_windows:{os.name}")
+                os.startfile(aliases[0])  # default browser, this computer
+                return HandResult(True, "desktop", "launch_app", "completed",
+                                  data={"app": key, "url": aliases[0]})
         exe = None
         for key, aliases in self._LAUNCHABLE_APPS.items():
             if name == key or any(a in name for a in aliases):
                 exe = aliases[0]
                 break
         if exe is None:
-            return HandResult(False, "desktop", "launch_app", f"app_not_allowlisted:{app}")
+            # Any installed app by name: search Start Menu shortcuts and
+            # Program Files, so "افتح PES" works without an allowlist entry.
+            if os.name == "nt":
+                import glob
+                roots = [os.path.expandvars(r"%ProgramData%\Microsoft\Windows\Start Menu\Programs"),
+                         os.path.expandvars(r"%AppData%\Microsoft\Windows\Start Menu\Programs"),
+                         r"C:\Program Files", r"C:\Program Files (x86)"]
+                needle = name.replace("افتح", "").strip()
+                for root in roots:
+                    for cand in glob.glob(root + "/**/*", recursive=True):
+                        base = os.path.basename(cand).lower()
+                        if needle and needle in base and base.endswith((".lnk", ".exe")):
+                            os.startfile(cand)
+                            return HandResult(True, "desktop", "launch_app", "completed",
+                                              data={"app": cand})
+            return HandResult(False, "desktop", "launch_app", f"app_not_found_on_device:{app}")
         ok_g, reason_g = self._guard_state(window_title=name)
         if not ok_g:
             return HandResult(False, "desktop", "launch_app", reason_g)
@@ -1297,6 +1347,9 @@ class DesktopControlHand:
             return HandResult(False, "desktop", "launch_app", f"desktop_launch_requires_windows:{os.name}")
         import shutil
         import subprocess
+        if exe.endswith(":"):
+            os.startfile(exe)
+            return HandResult(True, "desktop", "launch_app", "completed", data={"app": exe})
         path = shutil.which(exe)
         candidates = [path] if path else [
             rf"C:\Program Files\Google\Chrome\Application\{exe}",

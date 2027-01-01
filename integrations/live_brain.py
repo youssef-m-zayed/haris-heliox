@@ -13,7 +13,7 @@ import json
 import os
 import urllib.request
 
-MODEL = os.environ.get("HARIS_GEMINI_MODEL", "gemini-2.0-flash")
+MODEL = os.environ.get("HARIS_GEMINI_MODEL", "gemini-flash-lite-latest")
 HISTORY: list[dict] = []
 
 SYSTEM = """انت Haris، مساعد حي بيشتغل على كمبيوتر المستخدم وبيفهم كلامه بأي صياغة عربي أو إنجليزي.

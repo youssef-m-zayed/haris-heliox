@@ -19,7 +19,7 @@ import struct
 import urllib.request
 import zlib
 
-GEMINI_MODEL = os.environ.get("HARIS_GEMINI_MODEL", "gemini-2.0-flash")
+GEMINI_MODEL = os.environ.get("HARIS_GEMINI_MODEL", "gemini-flash-lite-latest")
 
 
 def _png_from_bgra(width: int, height: int, bgra: bytes) -> bytes:
