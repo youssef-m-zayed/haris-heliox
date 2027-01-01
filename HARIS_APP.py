@@ -57,7 +57,21 @@ def execute_goal(goal: str, log) -> str:
     goal = (goal or "").strip()
     if not goal:
         return "اكتب هدف الأول."
-    # 0) LIVE MODEL FIRST: understands any phrasing, decides, replies.
+    # 0) AGENT ORCHESTRATOR: model plans multi-step tool sequences,
+    #    remembered locally, dangerous steps pause for approval.
+    try:
+        from integrations.agent_memory import AgentMemory
+        from integrations.orchestrator import Orchestrator, ToolRegistry
+        _orch = Orchestrator(
+            ToolRegistry(workspace=ROOT, log=log),
+            memory=AgentMemory(ROOT / "haris_memory.json"), log=log)
+        _run = _orch.run(goal)
+        if _run["status"] != "no_model":
+            _lines = [f"{s['tool']}: {s['status']}" for s in _run["steps"]]
+            return _run["reply"] + ("\n" + "\n".join(_lines) if _lines else "")
+    except Exception:
+        pass
+    # 0b) LIVE MODEL FIRST: understands any phrasing, decides, replies.
     #    Memorized words below are only an offline fallback.
     import core.brain  # noqa: F401
     try:
@@ -154,6 +168,7 @@ class HarisApp(tk.Tk):
         self.key_entry = tk.Entry(bar, show="•", width=26)
         self.key_entry.insert(0, self.cfg.get("gemini_key", ""))
         self.key_entry.pack(side="left", padx=(4, 6))
+        ttk.Button(bar, text="لصق المفتاح", command=self.paste_key).pack(side="left", padx=(0, 4))
         ttk.Button(bar, text="حفظ", command=self.save_settings).pack(side="left")
         tk.Label(bar, text="🔴 LIVE", fg="#ff5555", bg="#0b1220",
                  font=("Segoe UI", 11, "bold")).pack(side="right")
@@ -206,23 +221,29 @@ class HarisApp(tk.Tk):
             time.sleep(600)
 
     def _live_listen(self) -> None:
-        """Continuous listening loop: speak any time, no button press.
-        Falls back silently to typing when speech packages are missing."""
-        try:
-            import speech_recognition as sr
-        except Exception:
-            self.after(0, self.log, "🎙 الصوت محتاج: py -m pip install SpeechRecognition PyAudio — الكتابة شغالة LIVE دلوقتي.")
-            return
-        rec = sr.Recognizer()
+        """Continuous listening, zero installs: Windows mic + Gemini ears."""
+        self.after(0, self.log, "🎙 بسمعك على طول، اتكلم في أي وقت.")
         while self.live:
             try:
-                with sr.Microphone() as src:
-                    audio = rec.listen(src, timeout=None, phrase_time_limit=12)
-                text = rec.recognize_google(audio, language="ar-EG")
+                from integrations.voice_in import listen_once
+                text = listen_once(4)
                 if text.strip():
                     self.after(0, lambda tx=text: (self.entry.insert(0, tx), self.run_goal()))
-            except Exception:
-                continue
+            except Exception as exc:
+                import time as _t
+                _t.sleep(30 if "429" in str(exc) else 2)
+
+    def paste_key(self) -> None:
+        try:
+            text = self.clipboard_get().strip()
+        except Exception:
+            text = ""
+        if text:
+            self.key_entry.delete(0, "end")
+            self.key_entry.insert(0, text)
+            self.save_settings()
+        else:
+            self.log("⚠️ الحافظة فاضية، انسخ المفتاح الأول وبعدين دوس لصق المفتاح.")
 
     def save_settings(self) -> None:
         model = self.model_box.get()
@@ -277,27 +298,26 @@ class HarisApp(tk.Tk):
         self.log("⏹ وقفت وضع LIVE المستمر.")
 
     def listen(self) -> None:
-        self.log("🎙 بسمعك… اتكلم دلوقتي")
+        self.log("🎙 بسمعك… اتكلم دلوقتي ")
 
         def work() -> None:
-            text = ""
             try:
-                import speech_recognition as sr  # optional, if installed
-                rec = sr.Recognizer()
-                with sr.Microphone() as src:
-                    audio = rec.listen(src, timeout=8, phrase_time_limit=12)
-                text = rec.recognize_google(audio, language="ar-EG")
-            except Exception:
+                from integrations.voice_in import listen_once
+                text = listen_once(4)
+            except Exception as exc:
                 text = ""
+                self.after(0, self.log, f"⚠️ الميكروفون: {exc}")
             if text:
                 self.after(0, lambda: (self.entry.insert(0, text), self.run_goal()))
             else:
-                self.after(0, self.log,
-                           "⚠️ الصوت مش متاح هنا، اكتب الهدف. "
-                           "(لتفعيله: py -m pip install SpeechRecognition PyAudio)")
+                self.after(0, self.log, "⚠️ مسمعتش حاجة، قرّب من الميكروفون وجرّب تاني.")
 
         threading.Thread(target=work, daemon=True).start()
 
 
 if __name__ == "__main__":
-    HarisApp().mainloop()
+    import sys as _sys
+    _app = HarisApp()
+    if "--background" in _sys.argv:
+        _app.iconify()  # live in background, listening, no window needed
+    _app.mainloop()
